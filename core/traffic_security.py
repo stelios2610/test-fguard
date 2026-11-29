@@ -38,6 +38,13 @@ CATEGORY_FEEDS = {
     "Adult": "https://raw.githubusercontent.com/blocklistproject/Lists/master/porn.txt",
     "Gambling": "https://raw.githubusercontent.com/blocklistproject/Lists/master/gambling.txt",
 }
+# Same names as the web blocker categories. A category left off there stays open here.
+FEED_CATEGORY = {
+    "Malware": "Malware",
+    "Phishing": "Phishing",
+    "Adult": "Adult Content",
+    "Gambling": "Gambling",
+}
 
 TLS_BYPASS = (
     "windowsupdate.com",
@@ -417,26 +424,68 @@ def lan_ifaces(value):
 
 
 def inspection_ifaces(lan_value, vlans=None):
-    """LAN interfaces that get HTTPS inspection. A guest VLAN stays out."""
-    found = lan_ifaces(lan_value)
+    """Only the configured LAN. Guest and other VLANs keep the real certificate."""
+    return lan_ifaces(lan_value)
+
+
+def feed_kept(feed_name, enabled_map):
+    """False when the matching web blocker category is turned off."""
+    category = FEED_CATEGORY.get(feed_name)
+    if not category:
+        return False
+    return bool((enabled_map or {}).get(category, True))
+
+
+def domains_overlap(left, right):
+    """True when one name would also catch the other in DNS or TLS."""
+    left = str(left or "").strip().lower().rstrip(".")
+    right = str(right or "").strip().lower().rstrip(".")
+    if not left or not right:
+        return False
+    return left == right or left.endswith("." + right) or right.endswith("." + left)
+
+
+def domain_left_open(domain, open_names):
+    """True when the web blocker left this name, or a name under it, open."""
+    return any(domains_overlap(domain, item) for item in (open_names or []))
+
+
+def guest_networks(vlans):
+    """Subnets of VLANs marked as guest. They stay off HTTPS inspection."""
+    found = []
     for row in vlans or []:
-        if not row.get("enabled"):
+        if str(row.get("enabled", 1)) in ("0", "False", "false"):
             continue
         label = " ".join([
             str(row.get("name") or ""),
             str(row.get("description") or ""),
-            str(row.get("zone") or ""),
         ]).lower()
-        if "guest" in label:
+        if "guest" not in label and "επισκεπ" not in label and "visitor" not in label:
             continue
-        parent = str(row.get("parent_interface") or "").strip()
-        vid = row.get("vlan_id")
-        if not parent or vid in (None, ""):
+        ip = str(row.get("ip_address") or "").strip()
+        mask = str(row.get("netmask") or "255.255.255.0").strip() or "255.255.255.0"
+        if not ip:
             continue
-        name = "%s.%s" % (parent, vid)
-        if name not in found:
-            found.append(name)
+        try:
+            net = str(ipaddress.ip_network("%s/%s" % (ip, mask), strict=False))
+        except ValueError:
+            continue
+        if net not in found:
+            found.append(net)
     return found
+
+
+def guest_bypass_rules(lan_iface, networks):
+    """Let these sources keep the site certificate, even on the inspected LAN."""
+    rules = []
+    for lan in lan_ifaces(lan_iface):
+        for net in networks or []:
+            for proto in ("tcp", "udp"):
+                rules.append([
+                    "-i", lan, "-p", proto, "-s", net, "--dport", "443",
+                    "-m", "comment", "--comment", "fguard_tls_guest", "-j", "RETURN",
+                ])
+    return rules
 
 
 def tls_private_rules(lan_iface):
@@ -880,6 +929,24 @@ def _drop_ip6_comment(comment, table="filter", limit=64):
         run(delete + ["-D", parts[1]] + parts[2:])
 
 
+def apply_tls_guest(lan_iface, networks):
+    """Guest sources keep the real certificate and are not forced off HTTP/3."""
+    if not IS_LINUX or not is_root():
+        return False, "HTTPS inspection requires Linux root"
+    _drop_comment_rules("nat", "fguard_tls_guest")
+    _drop_comment_rules("filter", "fguard_tls_guest")
+    _drop_comment_rules("raw", "fguard_tls_guest")
+    rules = guest_bypass_rules(lan_iface, networks)
+    for rule in reversed(rules):
+        proto = rule[rule.index("-p") + 1]
+        if proto == "tcp":
+            run(["iptables", "-t", "nat", "-I", "PREROUTING", "1"] + rule)
+        else:
+            run(["iptables", "-I", "FORWARD", "1"] + rule[:-1] + ["ACCEPT"])
+        run(["iptables", "-t", "raw", "-I", "PREROUTING", "1"] + rule)
+    return True, "Guest networks keep their own certificate"
+
+
 def apply_tls_raw(lan_iface):
     """Drop HTTP/3 and IPv6 web before conntrack can keep an old bypass alive."""
     if not IS_LINUX or not is_root():
@@ -994,6 +1061,12 @@ def enable_tls(confirmed, lan_iface):
     apply_tls_private(ifaces)
     apply_tls_ipv6(ifaces)
     apply_tls_raw(ifaces)
+    apply_tls_guest(ifaces, guest_networks(vlans))
+    try:
+        from core.web_filter import open_domains, write_tls_open_names
+        write_tls_open_names(open_domains())
+    except Exception:
+        pass
     command, root = inspection_command(plan)
     unit = (
         "[Unit]\nDescription=FGUARD HTTPS inspection\n\n"
@@ -1020,6 +1093,9 @@ def disable_tls():
         _drop_ip6_comment("fguard_tls_ipv6")
         _drop_comment_rules("raw", "fguard_tls_raw")
         _drop_ip6_comment("fguard_tls_raw", table="raw")
+        _drop_comment_rules("nat", "fguard_tls_guest")
+        _drop_comment_rules("filter", "fguard_tls_guest")
+        _drop_comment_rules("raw", "fguard_tls_guest")
         run(["systemctl", "disable", "--now", "fguard-tls"])
     return True, "HTTPS inspection stopped"
 
@@ -1076,6 +1152,23 @@ def download_signatures():
     return install_signatures(blob)
 
 
+def _web_blocker_view():
+    """Which category feeds are on, and which names the web blocker left open."""
+    enabled = {}
+    opened = set()
+    try:
+        from db import database
+        enabled = {row["name"]: bool(row["enabled"]) for row in database.get_web_categories()}
+    except Exception:
+        enabled = {}
+    try:
+        from core.web_filter import open_domains
+        opened = open_domains()
+    except Exception:
+        opened = set()
+    return enabled, opened
+
+
 def update_category_feeds():
     domains = []
     errors = []
@@ -1083,10 +1176,13 @@ def update_category_feeds():
     from core.parity import feed_cap, lists_extended
     extended = lists_extended()
     cap = feed_cap(extended)
+    enabled, opened = _web_blocker_view()
     for name, url in CATEGORY_FEEDS.items():
+        if not feed_kept(name, enabled):
+            continue
         try:
             for domain in parse_domain_list(fetch_feed(url), limit=cap):
-                if not category_domain_safe(domain) or domain in seen:
+                if not category_domain_safe(domain) or domain in seen or domain_left_open(domain, opened):
                     continue
                 seen.add(domain)
                 domains.append(domain)
@@ -1097,6 +1193,23 @@ def update_category_feeds():
         if extended and len(domains) >= cap:
             break
     return domains, errors
+
+
+def refresh_web_blocker_policy():
+    """Rebuild the category list after the web blocker changes. Empty means the chosen categories are off."""
+    from db import database
+    try:
+        from core.web_filter import open_domains, write_tls_open_names
+        write_tls_open_names(open_domains())
+    except Exception:
+        pass
+    if database.get_setting("traffic_categories_enabled", "0") != "1":
+        return False
+    domains, errors = update_category_feeds()
+    if not domains and errors:
+        return False
+    ok, _msg = apply_categories(domains)
+    return bool(ok)
 
 
 IPSET_FILE = "/etc/fguard/block-ips.ipset"
@@ -1294,14 +1407,19 @@ def filter_saved_categories():
         return False
     domains = []
     seen = set()
+    had = False
+    _enabled, opened = _web_blocker_view()
     with open(CATEGORY_DOMAINS, encoding="utf-8", errors="ignore") as handle:
         for line in handle:
             domain = line.strip()
-            if not category_domain_safe(domain) or domain in seen:
+            if not domain:
+                continue
+            had = True
+            if not category_domain_safe(domain) or domain in seen or domain_left_open(domain, opened):
                 continue
             seen.add(domain)
             domains.append(domain)
-    if not domains:
+    if not had:
         return False
     ok, _msg = apply_categories(domains)
     return bool(ok)
@@ -1334,7 +1452,7 @@ def restore():
         done.append("ipset" if ok else "ipset-failed")
     if relax_installed_signatures():
         done.append("signatures")
-    if filter_saved_categories():
+    if refresh_web_blocker_policy() or filter_saved_categories():
         done.append("categories")
     if not done:
         return False, "Traffic inspection is off"

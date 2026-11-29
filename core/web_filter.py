@@ -64,19 +64,81 @@ BUILTIN_CATEGORIES = {
 }
 
 
+TLS_OPEN_NAMES = "/etc/fguard/tls-open-names.txt"
+
+
+def _normalize_domain(pattern):
+    pattern = re.sub(r"^https?://", "", str(pattern or "").strip().lower()).split("/")[0]
+    if pattern.startswith("*."):
+        pattern = pattern[2:]
+    return pattern.strip(".")
+
+
+def domains_overlap(left, right):
+    """True when blocking one name would also catch the other."""
+    left = _normalize_domain(left)
+    right = _normalize_domain(right)
+    if not left or not right:
+        return False
+    return left == right or left.endswith("." + right) or right.endswith("." + left)
+
+
+def without_allows(blocked, allowed):
+    """Drop block entries that would also catch a name left open."""
+    allowed = [item for item in (allowed or []) if _normalize_domain(item)]
+    return [item for item in blocked if not any(domains_overlap(item, allow) for allow in allowed)]
+
+
+def open_domains():
+    """Names the web blocker left open: a category turned off, or an ALLOW filter."""
+    categories = {c["name"]: c["enabled"] for c in database.get_web_categories()}
+    opened = set()
+    for cat, domains in BUILTIN_CATEGORIES.items():
+        if not categories.get(cat, 1):
+            opened.update(_normalize_domain(domain) for domain in domains)
+    for row in database.get_web_filters():
+        if row["enabled"] and row["action"] == "ALLOW":
+            name = _normalize_domain(row["pattern"])
+            if name:
+                opened.add(name)
+    opened.discard("")
+    return opened
+
+
+def write_tls_open_names(names):
+    """The inspection process reads this file. A name here keeps the real certificate."""
+    try:
+        os.makedirs(os.path.dirname(TLS_OPEN_NAMES), exist_ok=True)
+        with open(TLS_OPEN_NAMES, "w", encoding="utf-8") as handle:
+            handle.write("# Web blocker names left open\n")
+            for name in sorted(set(names)):
+                if name:
+                    handle.write(name + "\n")
+        return True
+    except OSError:
+        return False
+
+
 def _get_blocked_domains():
-    """Collect all enabled blocked domains from categories + custom filters."""
+    """Collect enabled blocks, then take off anything the web blocker left open."""
     blocked = set()
     categories = {c["name"]: c["enabled"] for c in database.get_web_categories()}
     for cat, domains in BUILTIN_CATEGORIES.items():
         if categories.get(cat, 1):
-            blocked.update(domains)
-    for f in database.get_web_filters():
-        if f["enabled"] and f["action"] == "BLOCK":
-            pattern = re.sub(r"^https?://", "", f["pattern"].strip().lower()).split("/")[0]
-            if pattern:
-                blocked.add(pattern)
-    return blocked
+            blocked.update(_normalize_domain(domain) for domain in domains)
+    allows = []
+    for row in database.get_web_filters():
+        if not row["enabled"]:
+            continue
+        name = _normalize_domain(row["pattern"])
+        if not name:
+            continue
+        if row["action"] == "BLOCK":
+            blocked.add(name)
+        elif row["action"] == "ALLOW":
+            allows.append(name)
+    blocked.discard("")
+    return set(without_allows(blocked, allows))
 
 
 # ── dnsmasq filter (Linux primary method) ────────────────────────────────────
@@ -302,12 +364,27 @@ def apply_filters():
         run(["systemctl", "restart", "dnsmasq"])
         _apply_dns_redirect()
         database.add_log("INFO", details=f"Web filter applied: {len(domains)} domains blocked via dnsmasq + DoH/QUIC blocked")
+        _sync_inspection_policy()
         return ok, msg
 
     ok, msg = _write_hosts_filter(domains)
     if ok:
         database.add_log("INFO", details=f"Web filter applied: {len(domains)} domains blocked via hosts file")
+    _sync_inspection_policy()
     return ok, msg
+
+
+def _sync_inspection_policy():
+    """Category feeds and HTTPS exemptions follow the web blocker."""
+    try:
+        write_tls_open_names(open_domains())
+    except Exception:
+        pass
+    try:
+        from core import traffic_security
+        traffic_security.refresh_web_blocker_policy()
+    except Exception:
+        pass
 
 
 def remove_filters():

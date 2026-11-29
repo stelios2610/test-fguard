@@ -18,6 +18,8 @@ from core.platform import run
 from core.traffic_security import DNS_KEEP, PRIVATE_NETS, TLS_DIR
 
 LEAF_DIR = os.path.join(TLS_DIR, "leaves")
+OPEN_NAMES = "/etc/fguard/tls-open-names.txt"
+_open_cache = (-1.0, ())
 _SAFE_NAME = re.compile(r"[^a-z0-9.-]")
 _leaf_lock = threading.Lock()
 
@@ -49,16 +51,41 @@ def name_exempt(host, suffixes=None):
     return False
 
 
+def open_suffixes():
+    """Names the web blocker left open. Read from disk so a toggle applies without a restart."""
+    global _open_cache
+    try:
+        mtime = os.path.getmtime(OPEN_NAMES)
+    except OSError:
+        return ()
+    if _open_cache[0] == mtime:
+        return _open_cache[1]
+    names = []
+    try:
+        with open(OPEN_NAMES, encoding="utf-8", errors="ignore") as handle:
+            for line in handle:
+                name = line.strip().lower().rstrip(".")
+                if name and not name.startswith("#"):
+                    names.append(name)
+    except OSError:
+        names = []
+    _open_cache = (mtime, tuple(names))
+    return _open_cache[1]
+
+
 def should_inspect(dest_ip, sni, suffixes=None):
     """Decrypt public internet traffic. A missing name is still inspected.
 
     Treating an unread name as exempt is what let the site's own certificate
-    through. Exempt names stay on the real certificate only when we saw them.
+    through. Exempt names, and names the web blocker left open, keep the real
+    certificate only when we actually saw the name.
     """
     if dest_is_private(dest_ip):
         return False
     host = str(sni or "").strip().lower().rstrip(".")
     if host and name_exempt(host, suffixes):
+        return False
+    if host and suffixes is None and name_exempt(host, open_suffixes()):
         return False
     return True
 

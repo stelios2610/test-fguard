@@ -21,6 +21,9 @@ from core.traffic_security import (
     tls_ipv6_rules,
     tls_raw_rules,
     inspection_ifaces,
+    feed_kept,
+    domain_left_open,
+    guest_networks,
     ips_passthrough_rules,
     ips_jump_rules,
     category_domain_safe,
@@ -130,10 +133,19 @@ def test_private_networks_and_rdp_stay_off_the_queue():
     assert raw_v4[-1][-1] == "DROP" and "udp" in raw_v4[-1]
     assert raw_v6[-1][-1] == "DROP" and "tcp" in raw_v6[-1]
     assert tls_raw_rules("") == ([], [])
-    office = [{"enabled": 1, "name": "office", "parent_interface": "lan0", "vlan_id": 10}]
-    guest = [{"enabled": 1, "name": "guest", "parent_interface": "lan0", "vlan_id": 20, "description": "visitors"}]
-    assert inspection_ifaces("lan0,wan0", office) == ["lan0", "wan0", "lan0.10"]
+    office = [{"enabled": 1, "name": "office", "parent_interface": "lan0", "vlan_id": 10, "ip_address": "192.168.10.1"}]
+    guest = [{"enabled": 1, "name": "guest", "parent_interface": "lan0", "vlan_id": 20, "description": "visitors", "ip_address": "192.168.20.1", "netmask": "255.255.255.0"}]
+    assert inspection_ifaces("lan0", office) == ["lan0"]
     assert inspection_ifaces("lan0", guest) == ["lan0"]
+    assert guest_networks(guest) == ["192.168.20.0/24"]
+    assert guest_networks(office) == []
+    assert feed_kept("Gambling", {"Gambling": 0}) is False
+    assert feed_kept("Malware", {"Malware": 1}) is True
+    assert domain_left_open("www.youtube.com", ["youtube.com"])
+    assert domain_left_open("wikipedia.org", ["youtube.com"]) is False
+    from core.web_filter import without_allows
+    assert without_allows(["bwin.com", "youtube.com"], ["youtube.com"]) == ["bwin.com"]
+    assert without_allows(["example.com"], ["news.example.com"]) == []
     passed = ips_passthrough_rules()
     assert ["-d", "10.0.0.0/8", "-j", "RETURN"] in passed
     joined = " ".join(" ".join(rule) for rule in passed)
