@@ -125,6 +125,33 @@ def test_private_networks_and_rdp_stay_off_the_queue():
     assert "NFQUEUE" not in jump[0]
 
 
+def test_fortigate_policy_inspects_only_public_names():
+    import struct
+    from core.tls_dispatch import dest_is_private, name_exempt, parse_sni, should_inspect
+
+    assert dest_is_private("192.168.0.40")
+    assert dest_is_private("10.8.0.1")
+    assert dest_is_private("100.64.0.1")
+    assert dest_is_private("1.1.1.1") is False
+    assert name_exempt("login.microsoftonline.com")
+    assert name_exempt("update.microsoft.com")
+    assert name_exempt("notmicrosoft.com") is False
+    assert name_exempt("")
+    assert should_inspect("192.168.1.20", "mail.example") is False
+    assert should_inspect("1.1.1.1", "login.microsoftonline.com") is False
+    assert should_inspect("1.1.1.1", "news.example")
+
+    host = b"news.example"
+    extension = struct.pack("!HH", 0, len(host) + 5) + struct.pack("!H", len(host) + 3)
+    extension += b"\x00" + struct.pack("!H", len(host)) + host
+    hello = b"\x03\x03" + (b"\x11" * 32) + b"\x00" + b"\x00\x02\x00\x2f" + b"\x01\x00"
+    hello += struct.pack("!H", len(extension)) + extension
+    record_body = b"\x01" + struct.pack("!I", len(hello))[1:] + hello
+    record = b"\x16\x03\x01" + struct.pack("!H", len(record_body)) + record_body
+    assert parse_sni(record) == "news.example"
+    assert parse_sni(b"not-tls") == ""
+
+
 def test_category_feed_keeps_normal_names():
     assert category_domain_safe("bad.example")
     assert category_domain_safe("google.com") is False

@@ -61,6 +61,11 @@ TLS_BYPASS = (
     "piraeusbank.gr",
     "ubuntu.com",
     "mozilla.org",
+    "microsoftonline.com",
+    "office365.com",
+    "windows.com",
+    "windows.net",
+    "msftconnecttest.com",
 )
 
 # Site-to-site and carrier NAT stay on the real path. Inspection and the
@@ -75,9 +80,6 @@ PRIVATE_NETS = (
 # Category feeds match a name and every name under it. These must never be
 # blackholed, or Windows and normal browsing look like a dead line.
 DNS_KEEP = TLS_BYPASS + (
-    "windows.com",
-    "office365.com",
-    "msftconnecttest.com",
     "cloudflare.com",
 )
 
@@ -485,6 +487,19 @@ def ensure_inspection_ca(key_path, cert_path):
     return True, ""
 
 
+def inspection_command(plan):
+    """The policy engine. sslsplit is not the listener any more."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    venv = os.path.join(root, "venv", "bin", "python")
+    python = venv if os.path.isfile(venv) else "python3"
+    return [
+        python, "-m", "core.tls_dispatch",
+        "--port", str(plan["listen_port"]),
+        "--ca-key", plan["ca_key"],
+        "--ca-cert", plan["ca_cert"],
+    ], root
+
+
 def sslsplit_command(plan):
     command = [
         "sslsplit", "-D",
@@ -804,9 +819,6 @@ def enable_tls(confirmed, lan_iface):
         return False, "HTTPS inspection requires Linux root"
     if not lan_iface:
         return False, "Set the LAN interface first"
-    ok, err = ensure_package("sslsplit", "sslsplit")
-    if not ok:
-        return False, err
     from db import database
     if database.get_setting("traffic_av_decrypt_enabled", "0") == "1":
         os.makedirs(TLS_CONTENT, exist_ok=True)
@@ -815,15 +827,7 @@ def enable_tls(confirmed, lan_iface):
     ok, err = ensure_inspection_ca(plan["ca_key"], plan["ca_cert"])
     if not ok:
         return False, err
-    for domain in plan["bypass"]:
-        rule = [
-            "-i", lan_iface, "-p", "tcp", "--dport", "443",
-            "-m", "string", "--string", domain, "--algo", "bm",
-            "-m", "comment", "--comment", "fguard_tls_bypass", "-j", "RETURN",
-        ]
-        check, _, _ = run(["iptables", "-t", "nat", "-C", "PREROUTING"] + rule)
-        if not check:
-            run(["iptables", "-t", "nat", "-I", "PREROUTING", "1"] + rule)
+    _drop_comment_rules("nat", "fguard_tls_bypass")
     redirect = [
         "-i", lan_iface, "-p", "tcp", "--dport", "443",
         "-m", "comment", "--comment", "fguard_tls_inspect",
@@ -840,11 +844,11 @@ def enable_tls(confirmed, lan_iface):
     saved = database.get_setting("tls_inspect_exclude", "") or ""
     apply_tls_exclusions(lan_iface, parse_tls_exclusions(saved))
     apply_tls_private(lan_iface)
-    command = " ".join(sslsplit_command(plan))
+    command, root = inspection_command(plan)
     unit = (
         "[Unit]\nDescription=FGUARD HTTPS inspection\n\n"
-        "[Service]\nExecStart=%s\nRestart=on-failure\n\n"
-        "[Install]\nWantedBy=multi-user.target\n" % command
+        "[Service]\nWorkingDirectory=%s\nExecStart=%s\nRestart=on-failure\n\n"
+        "[Install]\nWantedBy=multi-user.target\n" % (root, " ".join(command))
     )
     with open("/etc/systemd/system/fguard-tls.service", "w", encoding="utf-8") as handle:
         handle.write(unit)
@@ -852,8 +856,8 @@ def enable_tls(confirmed, lan_iface):
     run(["systemctl", "enable", "fguard-tls"])
     ok, _, err = run(["systemctl", "restart", "fguard-tls"], timeout=20)
     if not ok:
-        return False, err or "sslsplit did not start"
-    return True, "HTTPS inspection started. Install the CA on every client."
+        return False, err or "HTTPS inspection did not start"
+    return True, "HTTPS inspection started for internet traffic. Install the CA on every client."
 
 
 def disable_tls():
@@ -1002,9 +1006,11 @@ def restore_saved_ipset():
 
 
 def _install_block_chain():
-    """Drop listed addresses, but never mail, printers, or RDP."""
+    """Drop listed addresses, but never local traffic, mail, printers, or RDP."""
     run(["iptables", "-N", "FGUARD_BLOCK"])
     run(["iptables", "-F", "FGUARD_BLOCK"])
+    for net in PRIVATE_NETS:
+        run(["iptables", "-A", "FGUARD_BLOCK", "-d", net, "-j", "RETURN"])
     for rule in office_port_rules():
         run(["iptables", "-A", "FGUARD_BLOCK"] + rule)
     run([
