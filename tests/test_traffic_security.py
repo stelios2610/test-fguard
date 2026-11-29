@@ -117,7 +117,8 @@ def test_private_networks_and_rdp_stay_off_the_queue():
     assert tls_private_rules("") == ([], [])
     passed = ips_passthrough_rules()
     assert ["-d", "10.0.0.0/8", "-j", "RETURN"] in passed
-    assert ["-p", "tcp", "--dport", "3389", "-j", "RETURN"] in passed
+    joined = " ".join(" ".join(rule) for rule in passed)
+    assert "3389" in joined and "993" in joined and "9100" in joined and "631" in joined
     assert ["-o", "wg+", "-j", "RETURN"] in passed
     jump = ips_jump_rules(["lan0"], "wan0")
     assert jump[0][-1] == "FGUARD_IPS"

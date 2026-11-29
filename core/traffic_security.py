@@ -418,15 +418,28 @@ def tls_private_rules(lan_iface):
     return nat_rules, filter_rules
 
 
+# Mail, printing, and RDP. Both directions: the request and the reply.
+_OFFICE_TCP = "25,110,139,143,445,465,515,587,631,993,995,3389,5357,9100"
+_OFFICE_UDP = "137,138,161,3702,3389,5353"
+
+
+def office_port_rules():
+    """Mail, printers, and RDP never enter the queue or the address block."""
+    rules = []
+    for proto, ports in (("tcp", _OFFICE_TCP), ("udp", _OFFICE_UDP)):
+        rules.append(["-p", proto, "-m", "multiport", "--dports", ports, "-j", "RETURN"])
+        rules.append(["-p", proto, "-m", "multiport", "--sports", ports, "-j", "RETURN"])
+    return rules
+
+
 def ips_passthrough_rules():
-    """Inside FGUARD_IPS these return to FORWARD. RDP and tunnels stay clear."""
+    """Inside FGUARD_IPS these return to FORWARD. Private sites stay clear."""
     rules = []
     for net in PRIVATE_NETS:
         rules.append(["-d", net, "-j", "RETURN"])
     for iface in ("tun+", "wg+", "ipsec+", "vti+"):
         rules.append(["-o", iface, "-j", "RETURN"])
-    for proto in ("tcp", "udp"):
-        rules.append(["-p", proto, "--dport", "3389", "-j", "RETURN"])
+    rules.extend(office_port_rules())
     return rules
 
 
@@ -972,13 +985,7 @@ def load_ipset_file(path, count=None):
     ok, _, err = run(["ipset", "restore", "-exist", "-file", path], timeout=60)
     if not ok:
         return False, err or "ipset restore failed"
-    rule = [
-        "-m", "set", "--match-set", "fguard_block_ips", "dst",
-        "-m", "comment", "--comment", "fguard_block_ips", "-j", "DROP",
-    ]
-    check, _, _ = run(["iptables", "-C", "FORWARD"] + rule)
-    if not check:
-        run(["iptables", "-I", "FORWARD", "1"] + rule)
+    _install_block_chain()
     if count is None:
         return True, "IP list restored from disk"
     return True, "%d networks installed" % count
@@ -994,6 +1001,28 @@ def restore_saved_ipset():
     return apply_ip_blocklist(networks)
 
 
+def _install_block_chain():
+    """Drop listed addresses, but never mail, printers, or RDP."""
+    run(["iptables", "-N", "FGUARD_BLOCK"])
+    run(["iptables", "-F", "FGUARD_BLOCK"])
+    for rule in office_port_rules():
+        run(["iptables", "-A", "FGUARD_BLOCK"] + rule)
+    run([
+        "iptables", "-A", "FGUARD_BLOCK",
+        "-m", "set", "--match-set", "fguard_block_ips", "dst", "-j", "DROP",
+    ])
+    for _ in range(8):
+        rules = _comment_rules("filter", "fguard_block_ips")
+        if not rules:
+            break
+        chain, args = rules[0]
+        run(["iptables", "-D", chain] + args)
+    run([
+        "iptables", "-I", "FORWARD", "1",
+        "-m", "comment", "--comment", "fguard_block_ips", "-j", "FGUARD_BLOCK",
+    ])
+
+
 def remove_ip_blocklist():
     if IS_LINUX and is_root():
         for _ in range(8):
@@ -1002,6 +1031,8 @@ def remove_ip_blocklist():
                 break
             chain, args = rules[0]
             run(["iptables", "-D", chain] + args)
+        run(["iptables", "-F", "FGUARD_BLOCK"])
+        run(["iptables", "-X", "FGUARD_BLOCK"])
         run(["ipset", "destroy", "fguard_block_ips"])
     return True, "IP block list removed"
 

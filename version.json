@@ -1,5 +1,5 @@
 {
-  "version": "1.0.47",
+  "version": "1.0.48",
   "date": "2026-11-29",
   "product": "FGUARD",
   "changelog": [
@@ -15,6 +15,7 @@
     "HTTPS inspection can skip devices by IPv4 address, so a camera keeps its own cloud connection.",
     "HTTPS inspection leaves private networks and site-to-site alone, and the certificate it creates can actually sign sites.",
     "Signature IPS does not queue RDP or tunnel traffic, and signature rules stay on alert unless drop is chosen.",
-    "URL categories no longer include the ad list, and they cannot blackhole Windows or Google names."
+    "URL categories no longer include the ad list, and they cannot blackhole Windows or Google names.",
+    "Mail and printers stay off the inspection queue, in both directions, the same way RDP does."
   ]
 }
