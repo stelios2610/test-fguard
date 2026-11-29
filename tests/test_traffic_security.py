@@ -132,6 +132,11 @@ def test_private_networks_and_rdp_stay_off_the_queue():
     assert ipv6[-2][-1] == "DROP" and "udp" in ipv6[-2]
     assert "REJECT" in ipv6[-1] and "tcp-reset" in ipv6[-1]
     assert tls_ipv6_rules("") == []
+    from core.traffic_security import tls_nft_script
+    nft = tls_nft_script("lan0")
+    assert 'iifname "lan0" udp dport 443 drop' in nft
+    assert "meta nfproto ipv6 tcp dport 443 reject with tcp reset" in nft
+    assert tls_nft_script("") == "table inet fguard_tls {\n  chain pre {\n    type filter hook prerouting priority -300; policy accept;\n  }\n}\n"
     raw_v4, raw_v6 = tls_raw_rules("lan0")
     assert raw_v4[0][-1] == "RETURN" and "10.0.0.0/8" in raw_v4[0]
     assert raw_v4[-1][-1] == "DROP" and "udp" in raw_v4[-1]

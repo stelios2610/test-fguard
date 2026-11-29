@@ -597,6 +597,36 @@ def tls_ipv6_rules(lan_iface):
     return rules
 
 
+def tls_nft_script(lan_iface):
+    """Drop HTTP/3 and IPv6 web before conntrack. A phone otherwise keeps the real certificate."""
+    lines = [
+        "table inet fguard_tls {",
+        "  chain pre {",
+        "    type filter hook prerouting priority -300; policy accept;",
+    ]
+    for iface in lan_ifaces(lan_iface):
+        if not re.match(r"^[A-Za-z0-9._:-]+$", iface):
+            continue
+        lines.append(
+            '    iifname "%s" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 } udp dport 443 return'
+            % iface
+        )
+        lines.append('    iifname "%s" udp dport 443 drop' % iface)
+        lines.append(
+            '    iifname "%s" ip6 daddr { fc00::/7, fe80::/10 } tcp dport 443 return' % iface
+        )
+        lines.append(
+            '    iifname "%s" ip6 daddr { fc00::/7, fe80::/10 } udp dport 443 return' % iface
+        )
+        lines.append(
+            '    iifname "%s" meta nfproto ipv6 tcp dport 443 reject with tcp reset' % iface
+        )
+        lines.append('    iifname "%s" meta nfproto ipv6 udp dport 443 drop' % iface)
+    lines.append("  }")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
 def tls_raw_rules(lan_iface):
     """Block HTTP/3 and IPv6 web before an old flow can skip the filter table."""
     rules_v4 = []
@@ -1227,6 +1257,22 @@ def apply_tls_guest(lan_iface, networks):
     return True, "Guest networks keep their own certificate"
 
 
+def apply_tls_nft(lan_iface):
+    """Install the early drop with nft. ip6tables alone does not catch every phone."""
+    if not IS_LINUX or not is_root():
+        return False, "HTTPS inspection requires Linux root"
+    path = "/etc/fguard/tls-nft.nft"
+    try:
+        os.makedirs("/etc/fguard", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(tls_nft_script(lan_iface))
+    except OSError as exc:
+        return False, str(exc)
+    run(["nft", "delete", "table", "inet", "fguard_tls"])
+    ok, _, err = run(["nft", "-f", path], timeout=20)
+    return ok, err or ""
+
+
 def apply_tls_raw(lan_iface):
     """Drop HTTP/3 and IPv6 web before conntrack can keep an old bypass alive."""
     if not IS_LINUX or not is_root():
@@ -1341,6 +1387,7 @@ def enable_tls(confirmed, lan_iface):
     apply_tls_private(ifaces)
     apply_tls_ipv6(ifaces)
     apply_tls_raw(ifaces)
+    apply_tls_nft(ifaces)
     apply_tls_guest(ifaces, guest_networks(vlans))
     use_certificate_for_blocks()
     command, root = inspection_command(plan)
@@ -1369,6 +1416,7 @@ def disable_tls():
         _drop_ip6_comment("fguard_tls_ipv6")
         _drop_comment_rules("raw", "fguard_tls_raw")
         _drop_ip6_comment("fguard_tls_raw", table="raw")
+        run(["nft", "delete", "table", "inet", "fguard_tls"])
         _drop_comment_rules("nat", "fguard_tls_guest")
         _drop_comment_rules("filter", "fguard_tls_guest")
         _drop_comment_rules("raw", "fguard_tls_guest")
