@@ -27,6 +27,7 @@ from core.traffic_security import (
     inspection_ifaces,
     feed_kept,
     domain_left_open,
+    guest_bypass_rules,
     guest_networks,
     ips_passthrough_rules,
     ips_jump_rules,
@@ -132,11 +133,20 @@ def test_private_networks_and_rdp_stay_off_the_queue():
     assert ipv6[-2][-1] == "DROP" and "udp" in ipv6[-2]
     assert "REJECT" in ipv6[-1] and "tcp-reset" in ipv6[-1]
     assert tls_ipv6_rules("") == []
-    from core.traffic_security import tls_nft_script
-    nft = tls_nft_script("lan0")
-    assert 'iifname "lan0" udp dport 443 drop' in nft
-    assert "meta nfproto ipv6 tcp dport 443 reject with tcp reset" in nft
-    assert tls_nft_script("") == "table inet fguard_tls {\n  chain pre {\n    type filter hook prerouting priority -300; policy accept;\n  }\n}\n"
+    from core.traffic_security import tls_global_raw_rules, tls_nft_script, tls_source_redirect_rules
+    redirect = tls_source_redirect_rules()
+    assert "-i" not in redirect[0]
+    assert redirect[0][redirect[0].index("-s") + 1] == "10.0.0.0/8"
+    assert redirect[0][-1] == "8443"
+    global_v4, global_v6 = tls_global_raw_rules()
+    assert "-i" not in global_v6[-1]
+    assert global_v6[-1][-1] == "DROP" and "tcp" in global_v6[-1]
+    assert global_v4[-1][-1] == "DROP" and global_v4[-1][global_v4[-1].index("-s") + 1] == "192.168.0.0/16"
+    nft = tls_nft_script(["192.168.20.0/24"], ["192.168.0.40"])
+    assert "ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } tcp dport 443 redirect to :8443" in nft
+    assert "meta nfproto ipv6 tcp dport 443 drop" in nft
+    assert "ip saddr 192.168.20.0/24 tcp dport 443 return" in nft
+    assert "iifname" not in nft
     raw_v4, raw_v6 = tls_raw_rules("lan0")
     assert raw_v4[0][-1] == "RETURN" and "10.0.0.0/8" in raw_v4[0]
     assert raw_v4[-1][-1] == "DROP" and "udp" in raw_v4[-1]
@@ -146,6 +156,11 @@ def test_private_networks_and_rdp_stay_off_the_queue():
     guest = [{"enabled": 1, "name": "guest", "parent_interface": "lan0", "vlan_id": 20, "description": "visitors", "ip_address": "192.168.20.1", "netmask": "255.255.255.0"}]
     assert inspection_ifaces("lan0", office) == ["lan0"]
     assert inspection_ifaces("lan0", guest) == ["lan0"]
+    lan_vlan = [dict(office[0], zone="LAN")]
+    assert inspection_ifaces("lan0", lan_vlan) == ["lan0", "lan0.10"]
+    guest_rules = guest_bypass_rules("lan0", ["192.168.20.0/24"])
+    assert "-i" not in guest_rules[0]
+    assert guest_rules[0][guest_rules[0].index("-s") + 1] == "192.168.20.0/24"
     assert guest_networks(guest) == ["192.168.20.0/24"]
     assert guest_networks(office) == []
     cert_dns = certificate_dns_lines(["pornhub.com"], "192.168.1.1")

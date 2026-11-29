@@ -437,6 +437,49 @@ def parse_tls_exclusions(text):
     return found
 
 
+def tls_source_redirect_rules(port=8443):
+    """Redirect private clients on any interface. The LAN port name is often wrong."""
+    rules = []
+    for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"):
+        rules.append([
+            "-p", "tcp", "-s", net, "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_inspect",
+            "-j", "REDIRECT", "--to-ports", str(port),
+        ])
+    return rules
+
+
+def tls_global_raw_rules():
+    """Drop HTTP/3 and IPv6 web from every port, not only the named LAN port.
+
+    A phone that still has an IPv6 or HTTP/3 path shows the site's own certificate.
+    """
+    v4 = []
+    for net in PRIVATE_NETS:
+        v4.append([
+            "-p", "udp", "-d", net, "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_raw", "-j", "RETURN",
+        ])
+    for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"):
+        v4.append([
+            "-p", "udp", "-s", net, "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_raw", "-j", "DROP",
+        ])
+    v6 = []
+    for net in ("fc00::/7", "fe80::/10"):
+        for proto in ("tcp", "udp"):
+            v6.append([
+                "-p", proto, "-d", net, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_raw", "-j", "RETURN",
+            ])
+    for proto in ("udp", "tcp"):
+        v6.append([
+            "-p", proto, "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_raw", "-j", "DROP",
+        ])
+    return v4, v6
+
+
 def tls_exclude_rules(lan_iface, addresses):
     """Rules that let these sources keep their own HTTPS connection."""
     nat_rules = []
@@ -444,6 +487,15 @@ def tls_exclude_rules(lan_iface, addresses):
     lans = lan_ifaces(lan_iface)
     if not lans:
         return nat_rules, filter_rules
+    for address in addresses or []:
+        nat_rules.append([
+            "-p", "tcp", "-s", address, "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_exclude", "-j", "RETURN",
+        ])
+        filter_rules.append([
+            "-p", "udp", "-s", address, "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_exclude", "-j", "ACCEPT",
+        ])
     for lan in lans:
         for address in addresses or []:
             nat_rules.append([
@@ -483,8 +535,24 @@ def lan_ifaces(value):
 
 
 def inspection_ifaces(lan_value, vlans=None):
-    """Only the configured LAN. Guest and other VLANs keep the real certificate."""
-    return lan_ifaces(lan_value)
+    """The configured LAN, plus VLAN interfaces in the LAN zone.
+
+    A guest or optional VLAN is not included. Clients there keep the real certificate.
+    """
+    found = lan_ifaces(lan_value)
+    for row in vlans or []:
+        if str(row.get("enabled", 1)) in ("0", "False", "false"):
+            continue
+        if str(row.get("zone") or "").strip().upper() != "LAN":
+            continue
+        parent = str(row.get("parent_interface") or "").strip()
+        vid = str(row.get("vlan_id") or "").strip()
+        if not parent or not vid.isdigit():
+            continue
+        name = "%s.%s" % (parent, int(vid))
+        if name not in found:
+            found.append(name)
+    return found
 
 
 def feed_kept(feed_name, enabled_map):
@@ -535,15 +603,15 @@ def guest_networks(vlans):
 
 
 def guest_bypass_rules(lan_iface, networks):
-    """Let these sources keep the site certificate, even on the inspected LAN."""
+    """Let these sources keep the site certificate, on whichever port they arrive."""
+    del lan_iface
     rules = []
-    for lan in lan_ifaces(lan_iface):
-        for net in networks or []:
-            for proto in ("tcp", "udp"):
-                rules.append([
-                    "-i", lan, "-p", proto, "-s", net, "--dport", "443",
-                    "-m", "comment", "--comment", "fguard_tls_guest", "-j", "RETURN",
-                ])
+    for net in networks or []:
+        for proto in ("tcp", "udp"):
+            rules.append([
+                "-p", proto, "-s", net, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_guest", "-j", "RETURN",
+            ])
     return rules
 
 
@@ -597,33 +665,42 @@ def tls_ipv6_rules(lan_iface):
     return rules
 
 
-def tls_nft_script(lan_iface):
-    """Drop HTTP/3 and IPv6 web before conntrack. A phone otherwise keeps the real certificate."""
+def tls_nft_script(guest_nets=None, exclude=None):
+    """Catch private clients on every port. The nft command may be missing; iptables does the same."""
+    def safe_nets(items):
+        found = []
+        for item in items or []:
+            text = str(item).strip()
+            if re.match(r"^[0-9.]+(?:/[0-9]+)?$", text):
+                found.append(text)
+        return found
+
     lines = [
         "table inet fguard_tls {",
         "  chain pre {",
         "    type filter hook prerouting priority -300; policy accept;",
+        "    ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 } udp dport 443 return",
+        "    ip6 daddr { fc00::/7, fe80::/10 } tcp dport 443 return",
+        "    ip6 daddr { fc00::/7, fe80::/10 } udp dport 443 return",
     ]
-    for iface in lan_ifaces(lan_iface):
-        if not re.match(r"^[A-Za-z0-9._:-]+$", iface):
-            continue
-        lines.append(
-            '    iifname "%s" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 } udp dport 443 return'
-            % iface
-        )
-        lines.append('    iifname "%s" udp dport 443 drop' % iface)
-        lines.append(
-            '    iifname "%s" ip6 daddr { fc00::/7, fe80::/10 } tcp dport 443 return' % iface
-        )
-        lines.append(
-            '    iifname "%s" ip6 daddr { fc00::/7, fe80::/10 } udp dport 443 return' % iface
-        )
-        lines.append(
-            '    iifname "%s" meta nfproto ipv6 tcp dport 443 reject with tcp reset' % iface
-        )
-        lines.append('    iifname "%s" meta nfproto ipv6 udp dport 443 drop' % iface)
-    lines.append("  }")
-    lines.append("}")
+    for net in safe_nets(guest_nets) + safe_nets(exclude):
+        lines.append("    ip saddr %s udp dport 443 return" % net)
+    lines += [
+        "    udp dport 443 drop",
+        "    meta nfproto ipv6 tcp dport 443 drop",
+        "    meta nfproto ipv6 udp dport 443 drop",
+        "  }",
+        "  chain natpre {",
+        "    type nat hook prerouting priority dstnat; policy accept;",
+        "    ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 } tcp dport 443 return",
+    ]
+    for net in safe_nets(guest_nets) + safe_nets(exclude):
+        lines.append("    ip saddr %s tcp dport 443 return" % net)
+    lines += [
+        "    ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } tcp dport 443 redirect to :8443",
+        "  }",
+        "}",
+    ]
     return "\n".join(lines) + "\n"
 
 
@@ -1257,15 +1334,15 @@ def apply_tls_guest(lan_iface, networks):
     return True, "Guest networks keep their own certificate"
 
 
-def apply_tls_nft(lan_iface):
-    """Install the early drop with nft. ip6tables alone does not catch every phone."""
+def apply_tls_nft(guest_nets, exclude):
+    """Install the same catch with nft when the command exists. Missing nft is not a failure."""
     if not IS_LINUX or not is_root():
         return False, "HTTPS inspection requires Linux root"
     path = "/etc/fguard/tls-nft.nft"
     try:
         os.makedirs("/etc/fguard", exist_ok=True)
         with open(path, "w", encoding="utf-8") as handle:
-            handle.write(tls_nft_script(lan_iface))
+            handle.write(tls_nft_script(guest_nets, exclude))
     except OSError as exc:
         return False, str(exc)
     run(["nft", "delete", "table", "inet", "fguard_tls"])
@@ -1280,11 +1357,41 @@ def apply_tls_raw(lan_iface):
     _drop_comment_rules("raw", "fguard_tls_raw")
     _drop_ip6_comment("fguard_tls_raw", table="raw")
     rules_v4, rules_v6 = tls_raw_rules(lan_iface)
-    for rule in reversed(rules_v4):
+    extra_v4, extra_v6 = tls_global_raw_rules()
+    for rule in reversed(rules_v4 + extra_v4):
         run(["iptables", "-t", "raw", "-I", "PREROUTING", "1"] + rule)
-    for rule in reversed(rules_v6):
-        run(["ip6tables", "-t", "raw", "-I", "PREROUTING", "1"] + rule)
+    ipv6_dropped = False
+    for rule in reversed(rules_v6 + extra_v6):
+        ok, _, _ = run(["ip6tables", "-t", "raw", "-I", "PREROUTING", "1"] + rule)
+        if ok and rule[-1] == "DROP":
+            ipv6_dropped = True
+    if not ipv6_dropped:
+        _hold_ipv6_web()
     return True, "HTTP/3 cannot skip inspection"
+
+
+def _hold_ipv6_web():
+    """Last resort when ip6tables cannot drop IPv6 web. Clients then use inspected IPv4."""
+    ok, out, _ = run(["sysctl", "-n", "net.ipv6.conf.all.forwarding"])
+    if ok and (out or "").strip() == "1":
+        try:
+            os.makedirs("/etc/fguard", exist_ok=True)
+            with open("/etc/fguard/ipv6-forwarding-was-on", "w", encoding="ascii") as handle:
+                handle.write("1\n")
+        except OSError:
+            pass
+    run(["sysctl", "-w", "net.ipv6.conf.all.forwarding=0"])
+
+
+def _release_ipv6_web():
+    path = "/etc/fguard/ipv6-forwarding-was-on"
+    if not os.path.isfile(path):
+        return
+    run(["sysctl", "-w", "net.ipv6.conf.all.forwarding=1"])
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def apply_tls_ipv6(lan_iface):
@@ -1377,18 +1484,26 @@ def enable_tls(confirmed, lan_iface):
             "-j", "REDIRECT", "--to-ports", str(plan["listen_port"]),
         ]
         run(["iptables", "-t", "nat", "-A", "PREROUTING"] + redirect)
+    for rule in tls_source_redirect_rules(plan["listen_port"]):
+        run(["iptables", "-t", "nat", "-A", "PREROUTING"] + rule)
+    run([
+        "iptables", "-I", "INPUT", "1", "-p", "tcp", "--dport", str(plan["listen_port"]),
+        "-m", "comment", "--comment", "fguard_tls_inspect", "-j", "ACCEPT",
+    ])
     from core.commercial import quic_rules
     for rule in quic_rules(ifaces):
         check, _, _ = run(["iptables", "-C", "FORWARD"] + rule)
         if not check:
             run(["iptables", "-I", "FORWARD", "1"] + rule)
     saved = database.get_setting("tls_inspect_exclude", "") or ""
-    apply_tls_exclusions(ifaces, parse_tls_exclusions(saved))
+    excluded = parse_tls_exclusions(saved)
+    guests = guest_networks(vlans)
+    apply_tls_exclusions(ifaces, excluded)
     apply_tls_private(ifaces)
     apply_tls_ipv6(ifaces)
     apply_tls_raw(ifaces)
-    apply_tls_nft(ifaces)
-    apply_tls_guest(ifaces, guest_networks(vlans))
+    apply_tls_nft(guests, excluded)
+    apply_tls_guest(ifaces, guests)
     use_certificate_for_blocks()
     command, root = inspection_command(plan)
     unit = (
@@ -1410,7 +1525,9 @@ def disable_tls():
     if IS_LINUX and is_root():
         for comment in ("fguard_tls_bypass", "fguard_tls_inspect", "fguard_tls_exclude", "fguard_tls_private"):
             _drop_comment_rules("nat", comment)
+        _drop_comment_rules("filter", "fguard_tls_inspect")
         _drop_comment_rules("filter", "fguard_quic")
+        _release_ipv6_web()
         _drop_comment_rules("filter", "fguard_tls_exclude")
         _drop_comment_rules("filter", "fguard_quic_private")
         _drop_ip6_comment("fguard_tls_ipv6")
