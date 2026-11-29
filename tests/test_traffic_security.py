@@ -18,6 +18,7 @@ from core.traffic_security import (
     tls_exclude_rules,
     tls_plan,
     tls_private_rules,
+    tls_ipv6_rules,
     ips_passthrough_rules,
     ips_jump_rules,
     category_domain_safe,
@@ -115,6 +116,13 @@ def test_private_networks_and_rdp_stay_off_the_queue():
     assert any(rule[rule.index("-d") + 1] == "192.168.0.0/16" and rule[-1] == "RETURN" for rule in nat_rules)
     assert any(rule[-1] == "ACCEPT" and "udp" in rule for rule in filter_rules)
     assert tls_private_rules("") == ([], [])
+    ipv6 = tls_ipv6_rules("lan0")
+    assert ipv6[0][-1] == "RETURN" and "fc00::/7" in ipv6[0]
+    tunnel = next(rule for rule in ipv6 if "-o" in rule)
+    assert tunnel[tunnel.index("-o") + 1] == "tun+"
+    assert ipv6[-2][-1] == "DROP" and "udp" in ipv6[-2]
+    assert "REJECT" in ipv6[-1] and "tcp-reset" in ipv6[-1]
+    assert tls_ipv6_rules("") == []
     passed = ips_passthrough_rules()
     assert ["-d", "10.0.0.0/8", "-j", "RETURN"] in passed
     joined = " ".join(" ".join(rule) for rule in passed)
@@ -127,7 +135,9 @@ def test_private_networks_and_rdp_stay_off_the_queue():
 
 def test_fortigate_policy_inspects_only_public_names():
     import struct
-    from core.tls_dispatch import dest_is_private, name_exempt, parse_sni, should_inspect
+    from core.tls_dispatch import (
+        client_hello_ready, dest_is_private, name_exempt, parse_sni, should_inspect,
+    )
 
     assert dest_is_private("192.168.0.40")
     assert dest_is_private("10.8.0.1")
@@ -150,6 +160,21 @@ def test_fortigate_policy_inspects_only_public_names():
     record = b"\x16\x03\x01" + struct.pack("!H", len(record_body)) + record_body
     assert parse_sni(record) == "news.example"
     assert parse_sni(b"not-tls") == ""
+    assert client_hello_ready(record)
+    assert client_hello_ready(record[:12]) is False
+    assert should_inspect("185.15.58.224", "www.wikipedia.org")
+    assert name_exempt("www.wikipedia.org") is False
+
+    padding = struct.pack("!HH", 21, 1400) + (b"\x00" * 1400)
+    late = padding + extension
+    late_hello = b"\x03\x03" + (b"\x11" * 32) + b"\x00" + b"\x00\x02\x00\x2f" + b"\x01\x00"
+    late_hello += struct.pack("!H", len(late)) + late
+    late_body = b"\x01" + struct.pack("!I", len(late_hello))[1:] + late_hello
+    late_record = b"\x16\x03\x01" + struct.pack("!H", len(late_body)) + late_body
+    assert client_hello_ready(late_record[:1200]) is False
+    assert parse_sni(late_record[:1200]) == ""
+    assert client_hello_ready(late_record)
+    assert parse_sni(late_record) == "news.example"
 
 
 def test_category_feed_keeps_normal_names():

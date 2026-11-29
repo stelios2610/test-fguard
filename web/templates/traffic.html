@@ -36,7 +36,7 @@
     </div>
     <div>
       <div class="card-title">HTTPS inspection</div>
-      <p class="text-muted">Decrypts internet HTTPS only, the way a firewall policy does. Other sites, mail, and printers keep their own certificate. Names such as Microsoft, Apple, Google, and the banks are exempt and keep theirs too. If decryption cannot start, the real certificate is passed through. Clients need this firewall's CA as a trusted root. <a href="/api/traffic/ca">Download CA</a></p>
+      <p class="text-muted">Decrypts internet HTTPS only, the way a firewall policy does. Other sites, mail, and printers keep their own certificate. Names such as Microsoft, Apple, Google, and the banks are exempt and keep theirs too. IPv6 and HTTP/3 on this LAN fall back to IPv4, so a normal site shows the firewall certificate. If decryption cannot start, the real certificate is passed through. Clients need this firewall's CA as a trusted root. <a href="/api/traffic/ca">Download CA</a></p>
       <label style="display:block;margin:8px 0"><input type="checkbox" id="tls-confirm"> I confirm clients will install the firewall CA</label>
       <button class="btn btn-danger" onclick="setTls(true)">Download and enable</button>
       <button class="btn btn-secondary" onclick="setTls(false)">Disable</button>

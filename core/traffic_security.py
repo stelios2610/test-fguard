@@ -420,6 +420,41 @@ def tls_private_rules(lan_iface):
     return nat_rules, filter_rules
 
 
+def tls_ipv6_rules(lan_iface):
+    """Send LAN web traffic that left on IPv6 back to IPv4.
+
+    Inspection redirects IPv4 only. A browser that reaches the site over IPv6
+    or HTTP/3 keeps the site's own certificate, so the warning never appears.
+    Private and tunnel destinations stay on IPv6.
+    """
+    lan = (lan_iface or "").strip()
+    if not lan:
+        return []
+    rules = []
+    for net in ("fc00::/7", "fe80::/10"):
+        for proto in ("tcp", "udp"):
+            rules.append([
+                "-i", lan, "-p", proto, "-d", net, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "RETURN",
+            ])
+    for iface in ("tun+", "wg+", "ipsec+", "vti+"):
+        for proto in ("tcp", "udp"):
+            rules.append([
+                "-i", lan, "-o", iface, "-p", proto, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "RETURN",
+            ])
+    rules.append([
+        "-i", lan, "-p", "udp", "--dport", "443",
+        "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "DROP",
+    ])
+    rules.append([
+        "-i", lan, "-p", "tcp", "--dport", "443",
+        "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "REJECT",
+        "--reject-with", "tcp-reset",
+    ])
+    return rules
+
+
 # Mail, printing, and RDP. Both directions: the request and the reply.
 _OFFICE_TCP = "25,110,139,143,445,465,515,587,631,993,995,3389,5357,9100"
 _OFFICE_UDP = "137,138,161,3702,3389,5353"
@@ -761,6 +796,32 @@ def _eve_loop():
         time.sleep(2)
 
 
+def _drop_ip6_comment(comment, limit=64):
+    for _ in range(limit):
+        ok, out, _ = run(["ip6tables", "-S"])
+        if not ok:
+            return
+        line = ""
+        for item in (out or "").splitlines():
+            if comment in item and item.startswith("-A "):
+                line = item
+                break
+        if not line:
+            return
+        parts = line.split()
+        run(["ip6tables", "-D", parts[1]] + parts[2:])
+
+
+def apply_tls_ipv6(lan_iface):
+    """Force this LAN's IPv6 web traffic onto the IPv4 inspection path."""
+    if not IS_LINUX or not is_root():
+        return False, "HTTPS inspection requires Linux root"
+    _drop_ip6_comment("fguard_tls_ipv6")
+    for rule in reversed(tls_ipv6_rules(lan_iface)):
+        run(["ip6tables", "-I", "FORWARD", "1"] + rule)
+    return True, "IPv6 web traffic on this LAN uses IPv4"
+
+
 def _drop_comment_rules(table, comment, limit=128):
     for _ in range(limit):
         rules = _comment_rules(table, comment)
@@ -844,6 +905,7 @@ def enable_tls(confirmed, lan_iface):
     saved = database.get_setting("tls_inspect_exclude", "") or ""
     apply_tls_exclusions(lan_iface, parse_tls_exclusions(saved))
     apply_tls_private(lan_iface)
+    apply_tls_ipv6(lan_iface)
     command, root = inspection_command(plan)
     unit = (
         "[Unit]\nDescription=FGUARD HTTPS inspection\n\n"
@@ -867,6 +929,7 @@ def disable_tls():
         _drop_comment_rules("filter", "fguard_quic")
         _drop_comment_rules("filter", "fguard_tls_exclude")
         _drop_comment_rules("filter", "fguard_quic_private")
+        _drop_ip6_comment("fguard_tls_ipv6")
         run(["systemctl", "disable", "--now", "fguard-tls"])
     return True, "HTTPS inspection stopped"
 

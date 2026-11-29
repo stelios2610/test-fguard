@@ -12,6 +12,7 @@ import select
 import socket
 import struct
 import threading
+import time
 
 from core.platform import run
 from core.traffic_security import DNS_KEEP, PRIVATE_NETS, TLS_DIR
@@ -57,14 +58,64 @@ def should_inspect(dest_ip, sni, suffixes=None):
     return True
 
 
+def client_hello_ready(data):
+    """True once the buffered bytes contain a whole ClientHello, or are not TLS.
+
+    A browser's hello is often larger than one packet. Deciding on the first
+    packet misses the server name and the real certificate is let through.
+    """
+    blob = bytes(data or b"")
+    if len(blob) < 5:
+        return False
+    if blob[0] != 22:
+        return True
+    offset = 0
+    handshake = b""
+    while offset + 5 <= len(blob):
+        if blob[offset] != 22:
+            return True
+        record_len = struct.unpack("!H", blob[offset + 3:offset + 5])[0]
+        if record_len > 18432:
+            return True
+        end = offset + 5 + record_len
+        if end > len(blob):
+            return False
+        handshake += blob[offset + 5:end]
+        offset = end
+        if len(handshake) < 4 or handshake[0] != 1:
+            return True
+        hello_len = int.from_bytes(handshake[1:4], "big")
+        if len(handshake) >= 4 + hello_len:
+            return True
+    return False
+
+
+def _handshake_bytes(data):
+    """Join TLS records so the server name is visible when the hello is split."""
+    blob = bytes(data or b"")
+    if len(blob) < 5 or blob[0] != 22:
+        return b""
+    offset = 0
+    handshake = b""
+    while offset + 5 <= len(blob) and blob[offset] == 22:
+        record_len = struct.unpack("!H", blob[offset + 3:offset + 5])[0]
+        end = offset + 5 + record_len
+        if end > len(blob):
+            handshake += blob[offset + 5:]
+            break
+        handshake += blob[offset + 5:end]
+        offset = end
+        if len(handshake) >= 4 and handshake[0] == 1:
+            hello_len = int.from_bytes(handshake[1:4], "big")
+            if len(handshake) >= 4 + hello_len:
+                break
+    return handshake
+
+
 def parse_sni(data):
     """Return the TLS ClientHello server name, or '' when there isn't one."""
     try:
-        blob = bytes(data or b"")
-        if len(blob) < 5 or blob[0] != 22:
-            return ""
-        record_len = struct.unpack("!H", blob[3:5])[0]
-        body = blob[5:5 + record_len]
+        body = _handshake_bytes(data)
         if len(body) < 4 or body[0] != 1:
             return ""
         hello = body[4:]
@@ -166,6 +217,29 @@ def _relay(left, right):
                 pass
 
 
+def peek_client_hello(client, timeout=3.0):
+    """Block until the ClientHello has arrived, without consuming it."""
+    deadline = time.monotonic() + timeout
+    data = b""
+    client.setblocking(False)
+    try:
+        while True:
+            try:
+                chunk = client.recv(65535, socket.MSG_PEEK)
+            except (BlockingIOError, socket.timeout):
+                chunk = b""
+            if chunk:
+                data = chunk
+            if client_hello_ready(data):
+                return data
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return data
+            select.select([client], [], [], min(0.2, remaining))
+    finally:
+        client.setblocking(True)
+
+
 def _passthrough(client, dest):
     remote = socket.create_connection(dest, timeout=10)
     remote.settimeout(None)
@@ -198,8 +272,7 @@ def handle_client(client, ca_key, ca_cert):
         client.close()
         return
     try:
-        client.settimeout(8)
-        peeked = client.recv(16384, socket.MSG_PEEK)
+        peeked = peek_client_hello(client)
         sni = parse_sni(peeked)
         if not should_inspect(dest[0], sni):
             _passthrough(client, dest)
