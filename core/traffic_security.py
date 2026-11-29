@@ -373,20 +373,21 @@ def parse_tls_exclusions(text):
 
 def tls_exclude_rules(lan_iface, addresses):
     """Rules that let these sources keep their own HTTPS connection."""
-    lan = (lan_iface or "").strip()
     nat_rules = []
     filter_rules = []
-    if not lan:
+    lans = lan_ifaces(lan_iface)
+    if not lans:
         return nat_rules, filter_rules
-    for address in addresses or []:
-        nat_rules.append([
-            "-i", lan, "-p", "tcp", "-s", address, "--dport", "443",
-            "-m", "comment", "--comment", "fguard_tls_exclude", "-j", "RETURN",
-        ])
-        filter_rules.append([
-            "-i", lan, "-p", "udp", "-s", address, "--dport", "443",
-            "-m", "comment", "--comment", "fguard_tls_exclude", "-j", "ACCEPT",
-        ])
+    for lan in lans:
+        for address in addresses or []:
+            nat_rules.append([
+                "-i", lan, "-p", "tcp", "-s", address, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_exclude", "-j", "RETURN",
+            ])
+            filter_rules.append([
+                "-i", lan, "-p", "udp", "-s", address, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_exclude", "-j", "ACCEPT",
+            ])
     return nat_rules, filter_rules
 
 
@@ -401,22 +402,57 @@ def category_domain_safe(domain):
     return True
 
 
+def lan_ifaces(value):
+    """One interface, a comma-separated list, or a list of names."""
+    if isinstance(value, (list, tuple)):
+        items = value
+    else:
+        items = str(value or "").split(",")
+    found = []
+    for item in items:
+        name = str(item or "").strip()
+        if name and name not in found:
+            found.append(name)
+    return found
+
+
+def inspection_ifaces(lan_value, vlans=None):
+    """LAN interfaces that get HTTPS inspection. A guest VLAN stays out."""
+    found = lan_ifaces(lan_value)
+    for row in vlans or []:
+        if not row.get("enabled"):
+            continue
+        label = " ".join([
+            str(row.get("name") or ""),
+            str(row.get("description") or ""),
+            str(row.get("zone") or ""),
+        ]).lower()
+        if "guest" in label:
+            continue
+        parent = str(row.get("parent_interface") or "").strip()
+        vid = row.get("vlan_id")
+        if not parent or vid in (None, ""):
+            continue
+        name = "%s.%s" % (parent, vid)
+        if name not in found:
+            found.append(name)
+    return found
+
+
 def tls_private_rules(lan_iface):
     """Leave HTTPS to other private networks on the real certificate."""
-    lan = (lan_iface or "").strip()
     nat_rules = []
     filter_rules = []
-    if not lan:
-        return nat_rules, filter_rules
-    for net in PRIVATE_NETS:
-        nat_rules.append([
-            "-i", lan, "-p", "tcp", "-d", net, "--dport", "443",
-            "-m", "comment", "--comment", "fguard_tls_private", "-j", "RETURN",
-        ])
-        filter_rules.append([
-            "-i", lan, "-p", "udp", "-d", net, "--dport", "443",
-            "-m", "comment", "--comment", "fguard_quic_private", "-j", "ACCEPT",
-        ])
+    for lan in lan_ifaces(lan_iface):
+        for net in PRIVATE_NETS:
+            nat_rules.append([
+                "-i", lan, "-p", "tcp", "-d", net, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_private", "-j", "RETURN",
+            ])
+            filter_rules.append([
+                "-i", lan, "-p", "udp", "-d", net, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_quic_private", "-j", "ACCEPT",
+            ])
     return nat_rules, filter_rules
 
 
@@ -427,32 +463,58 @@ def tls_ipv6_rules(lan_iface):
     or HTTP/3 keeps the site's own certificate, so the warning never appears.
     Private and tunnel destinations stay on IPv6.
     """
-    lan = (lan_iface or "").strip()
-    if not lan:
-        return []
     rules = []
-    for net in ("fc00::/7", "fe80::/10"):
-        for proto in ("tcp", "udp"):
-            rules.append([
-                "-i", lan, "-p", proto, "-d", net, "--dport", "443",
-                "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "RETURN",
-            ])
-    for iface in ("tun+", "wg+", "ipsec+", "vti+"):
-        for proto in ("tcp", "udp"):
-            rules.append([
-                "-i", lan, "-o", iface, "-p", proto, "--dport", "443",
-                "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "RETURN",
-            ])
-    rules.append([
-        "-i", lan, "-p", "udp", "--dport", "443",
-        "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "DROP",
-    ])
-    rules.append([
-        "-i", lan, "-p", "tcp", "--dport", "443",
-        "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "REJECT",
-        "--reject-with", "tcp-reset",
-    ])
+    for lan in lan_ifaces(lan_iface):
+        for net in ("fc00::/7", "fe80::/10"):
+            for proto in ("tcp", "udp"):
+                rules.append([
+                    "-i", lan, "-p", proto, "-d", net, "--dport", "443",
+                    "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "RETURN",
+                ])
+        for iface in ("tun+", "wg+", "ipsec+", "vti+"):
+            for proto in ("tcp", "udp"):
+                rules.append([
+                    "-i", lan, "-o", iface, "-p", proto, "--dport", "443",
+                    "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "RETURN",
+                ])
+        rules.append([
+            "-i", lan, "-p", "udp", "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "DROP",
+        ])
+        rules.append([
+            "-i", lan, "-p", "tcp", "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "REJECT",
+            "--reject-with", "tcp-reset",
+        ])
     return rules
+
+
+def tls_raw_rules(lan_iface):
+    """Block HTTP/3 and IPv6 web before an old flow can skip the filter table."""
+    rules_v4 = []
+    rules_v6 = []
+    for lan in lan_ifaces(lan_iface):
+        for net in PRIVATE_NETS:
+            rules_v4.append([
+                "-i", lan, "-p", "udp", "-d", net, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_raw", "-j", "RETURN",
+            ])
+        rules_v4.append([
+            "-i", lan, "-p", "udp", "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_raw", "-j", "DROP",
+        ])
+        for net in ("fc00::/7", "fe80::/10"):
+            for proto in ("tcp", "udp"):
+                rules_v6.append([
+                    "-i", lan, "-p", proto, "-d", net, "--dport", "443",
+                    "-m", "comment", "--comment", "fguard_tls_raw", "-j", "RETURN",
+                ])
+        for proto in ("udp", "tcp"):
+            rules_v6.append([
+                "-i", lan, "-p", proto, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_raw", "-j", "DROP",
+            ])
+    return rules_v4, rules_v6
 
 
 # Mail, printing, and RDP. Both directions: the request and the reply.
@@ -796,9 +858,12 @@ def _eve_loop():
         time.sleep(2)
 
 
-def _drop_ip6_comment(comment, limit=64):
+def _drop_ip6_comment(comment, table="filter", limit=64):
     for _ in range(limit):
-        ok, out, _ = run(["ip6tables", "-S"])
+        command = ["ip6tables"]
+        if table != "filter":
+            command += ["-t", table]
+        ok, out, _ = run(command + ["-S"])
         if not ok:
             return
         line = ""
@@ -809,7 +874,24 @@ def _drop_ip6_comment(comment, limit=64):
         if not line:
             return
         parts = line.split()
-        run(["ip6tables", "-D", parts[1]] + parts[2:])
+        delete = ["ip6tables"]
+        if table != "filter":
+            delete += ["-t", table]
+        run(delete + ["-D", parts[1]] + parts[2:])
+
+
+def apply_tls_raw(lan_iface):
+    """Drop HTTP/3 and IPv6 web before conntrack can keep an old bypass alive."""
+    if not IS_LINUX or not is_root():
+        return False, "HTTPS inspection requires Linux root"
+    _drop_comment_rules("raw", "fguard_tls_raw")
+    _drop_ip6_comment("fguard_tls_raw", table="raw")
+    rules_v4, rules_v6 = tls_raw_rules(lan_iface)
+    for rule in reversed(rules_v4):
+        run(["iptables", "-t", "raw", "-I", "PREROUTING", "1"] + rule)
+    for rule in reversed(rules_v6):
+        run(["ip6tables", "-t", "raw", "-I", "PREROUTING", "1"] + rule)
+    return True, "HTTP/3 cannot skip inspection"
 
 
 def apply_tls_ipv6(lan_iface):
@@ -878,9 +960,14 @@ def enable_tls(confirmed, lan_iface):
     plan = tls_plan(True, confirmed)
     if not IS_LINUX or not is_root():
         return False, "HTTPS inspection requires Linux root"
-    if not lan_iface:
-        return False, "Set the LAN interface first"
     from db import database
+    try:
+        vlans = database.get_vlans()
+    except Exception:
+        vlans = []
+    ifaces = inspection_ifaces(lan_iface, vlans)
+    if not ifaces:
+        return False, "Set the LAN interface first"
     if database.get_setting("traffic_av_decrypt_enabled", "0") == "1":
         os.makedirs(TLS_CONTENT, exist_ok=True)
         plan["content_log"] = TLS_CONTENT
@@ -889,23 +976,24 @@ def enable_tls(confirmed, lan_iface):
     if not ok:
         return False, err
     _drop_comment_rules("nat", "fguard_tls_bypass")
-    redirect = [
-        "-i", lan_iface, "-p", "tcp", "--dport", "443",
-        "-m", "comment", "--comment", "fguard_tls_inspect",
-        "-j", "REDIRECT", "--to-ports", str(plan["listen_port"]),
-    ]
-    check, _, _ = run(["iptables", "-t", "nat", "-C", "PREROUTING"] + redirect)
-    if not check:
+    _drop_comment_rules("nat", "fguard_tls_inspect")
+    for iface in ifaces:
+        redirect = [
+            "-i", iface, "-p", "tcp", "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_inspect",
+            "-j", "REDIRECT", "--to-ports", str(plan["listen_port"]),
+        ]
         run(["iptables", "-t", "nat", "-A", "PREROUTING"] + redirect)
     from core.commercial import quic_rules
-    for rule in quic_rules([lan_iface]):
+    for rule in quic_rules(ifaces):
         check, _, _ = run(["iptables", "-C", "FORWARD"] + rule)
         if not check:
             run(["iptables", "-I", "FORWARD", "1"] + rule)
     saved = database.get_setting("tls_inspect_exclude", "") or ""
-    apply_tls_exclusions(lan_iface, parse_tls_exclusions(saved))
-    apply_tls_private(lan_iface)
-    apply_tls_ipv6(lan_iface)
+    apply_tls_exclusions(ifaces, parse_tls_exclusions(saved))
+    apply_tls_private(ifaces)
+    apply_tls_ipv6(ifaces)
+    apply_tls_raw(ifaces)
     command, root = inspection_command(plan)
     unit = (
         "[Unit]\nDescription=FGUARD HTTPS inspection\n\n"
@@ -930,6 +1018,8 @@ def disable_tls():
         _drop_comment_rules("filter", "fguard_tls_exclude")
         _drop_comment_rules("filter", "fguard_quic_private")
         _drop_ip6_comment("fguard_tls_ipv6")
+        _drop_comment_rules("raw", "fguard_tls_raw")
+        _drop_ip6_comment("fguard_tls_raw", table="raw")
         run(["systemctl", "disable", "--now", "fguard-tls"])
     return True, "HTTPS inspection stopped"
 
@@ -1233,7 +1323,7 @@ def restore():
         ok, _msg = apply_ips(True, [], ifaces, wan, lans)
         done.append("ips" if ok else "ips-failed")
     if plan["tls"]:
-        lan = (database.get_setting("lan_interface", "") or "").split(",")[0].strip()
+        lan = database.get_setting("lan_interface", "") or ""
         try:
             ok, _msg = enable_tls(True, lan)
         except ValueError:

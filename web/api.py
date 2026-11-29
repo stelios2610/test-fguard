@@ -1495,7 +1495,7 @@ async def api_traffic_tls(request: Request):
         ok, msg = traffic_security.disable_tls()
         database.set_setting("tls_inspect_enabled", "0")
         return {"status": "ok" if ok else "error", "message": msg}
-    lan = (database.get_setting("lan_interface", "") or "").split(",")[0].strip()
+    lan = database.get_setting("lan_interface", "") or ""
     try:
         ok, msg = traffic_security.enable_tls(bool(data.get("confirm")), lan)
     except ValueError as exc:
@@ -1517,7 +1517,7 @@ async def api_traffic_tls_exclude(request: Request):
         raise HTTPException(400, str(exc))
     database.set_setting("tls_inspect_exclude", "\n".join(addresses))
     if database.get_setting("tls_inspect_enabled", "0") == "1":
-        lan = (database.get_setting("lan_interface", "") or "").split(",")[0].strip()
+        lan = database.get_setting("lan_interface", "") or ""
         ok, msg = traffic_security.apply_tls_exclusions(lan, addresses)
         return {"status": "ok" if ok else "error", "message": msg, "addresses": addresses}
     return {"status": "ok", "message": "Saved %d exclusions" % len(addresses), "addresses": addresses}

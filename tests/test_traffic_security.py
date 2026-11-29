@@ -19,6 +19,8 @@ from core.traffic_security import (
     tls_plan,
     tls_private_rules,
     tls_ipv6_rules,
+    tls_raw_rules,
+    inspection_ifaces,
     ips_passthrough_rules,
     ips_jump_rules,
     category_domain_safe,
@@ -123,6 +125,15 @@ def test_private_networks_and_rdp_stay_off_the_queue():
     assert ipv6[-2][-1] == "DROP" and "udp" in ipv6[-2]
     assert "REJECT" in ipv6[-1] and "tcp-reset" in ipv6[-1]
     assert tls_ipv6_rules("") == []
+    raw_v4, raw_v6 = tls_raw_rules("lan0")
+    assert raw_v4[0][-1] == "RETURN" and "10.0.0.0/8" in raw_v4[0]
+    assert raw_v4[-1][-1] == "DROP" and "udp" in raw_v4[-1]
+    assert raw_v6[-1][-1] == "DROP" and "tcp" in raw_v6[-1]
+    assert tls_raw_rules("") == ([], [])
+    office = [{"enabled": 1, "name": "office", "parent_interface": "lan0", "vlan_id": 10}]
+    guest = [{"enabled": 1, "name": "guest", "parent_interface": "lan0", "vlan_id": 20, "description": "visitors"}]
+    assert inspection_ifaces("lan0,wan0", office) == ["lan0", "wan0", "lan0.10"]
+    assert inspection_ifaces("lan0", guest) == ["lan0"]
     passed = ips_passthrough_rules()
     assert ["-d", "10.0.0.0/8", "-j", "RETURN"] in passed
     joined = " ".join(" ".join(rule) for rule in passed)
@@ -136,7 +147,7 @@ def test_private_networks_and_rdp_stay_off_the_queue():
 def test_fortigate_policy_inspects_only_public_names():
     import struct
     from core.tls_dispatch import (
-        client_hello_ready, dest_is_private, name_exempt, parse_sni, should_inspect,
+        certificate_name, client_hello_ready, dest_is_private, name_exempt, parse_sni, should_inspect,
     )
 
     assert dest_is_private("192.168.0.40")
@@ -150,6 +161,9 @@ def test_fortigate_policy_inspects_only_public_names():
     assert should_inspect("192.168.1.20", "mail.example") is False
     assert should_inspect("1.1.1.1", "login.microsoftonline.com") is False
     assert should_inspect("1.1.1.1", "news.example")
+    assert should_inspect("1.1.1.1", "")
+    assert certificate_name("www.wikipedia.org") == "www.wikipedia.org"
+    assert certificate_name("") == "inspect.invalid"
 
     host = b"news.example"
     extension = struct.pack("!HH", 0, len(host) + 5) + struct.pack("!H", len(host) + 3)

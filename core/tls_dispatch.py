@@ -1,8 +1,8 @@
 """HTTPS inspection the way a FortiGate policy does it.
 
 Only internet destinations are decrypted. Private networks, site-to-site,
-and the exemption list keep the real certificate. If decryption cannot
-start, the connection is passed through instead of being cut.
+and a name we actually read on the exemption list keep the real certificate.
+An inspected site is shown our certificate. It is not passed through.
 """
 import argparse
 import ipaddress
@@ -50,12 +50,25 @@ def name_exempt(host, suffixes=None):
 
 
 def should_inspect(dest_ip, sni, suffixes=None):
-    """Decrypt only public internet names that are not exempt."""
+    """Decrypt public internet traffic. A missing name is still inspected.
+
+    Treating an unread name as exempt is what let the site's own certificate
+    through. Exempt names stay on the real certificate only when we saw them.
+    """
     if dest_is_private(dest_ip):
         return False
-    if name_exempt(sni, suffixes):
+    host = str(sni or "").strip().lower().rstrip(".")
+    if host and name_exempt(host, suffixes):
         return False
     return True
+
+
+def certificate_name(sni):
+    """Name to put on the certificate we show the browser."""
+    host = str(sni or "").strip().lower().rstrip(".")
+    if host and _SAFE_NAME.sub("", host) == host and "." in host:
+        return host
+    return "inspect.invalid"
 
 
 def client_hello_ready(data):
@@ -247,13 +260,10 @@ def _passthrough(client, dest):
     _relay(client, remote)
 
 
-def _prepare_inspect(dest, sni, ca_key, ca_cert):
-    """Talk to the real server and sign a leaf before touching the client bytes."""
+def _server_context(ca_key, ca_cert, hostname):
+    """Certificate context shown to the browser. Built before the client handshake."""
     import ssl
-    raw = socket.create_connection(dest, timeout=10)
-    upstream_ctx = ssl.create_default_context()
-    upstream = upstream_ctx.wrap_socket(raw, server_hostname=sni)
-    cert_path, key_path = ensure_leaf(ca_key, ca_cert, sni)
+    cert_path, key_path = ensure_leaf(ca_key, ca_cert, hostname)
     server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     server_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     server_ctx.load_cert_chain(cert_path, key_path)
@@ -261,11 +271,25 @@ def _prepare_inspect(dest, sni, ca_key, ca_cert):
         server_ctx.set_alpn_protocols(["http/1.1"])
     except Exception:
         pass
-    return upstream, server_ctx
+    return server_ctx
+
+
+def _open_upstream(dest, hostname):
+    """Connect to the real site. Its certificate is not what the client is judging."""
+    import ssl
+    raw = socket.create_connection(dest, timeout=10)
+    upstream_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    upstream_ctx.check_hostname = False
+    upstream_ctx.verify_mode = ssl.CERT_NONE
+    try:
+        upstream_ctx.set_alpn_protocols(["http/1.1"])
+    except Exception:
+        pass
+    return upstream_ctx.wrap_socket(raw, server_hostname=hostname or None)
 
 
 def handle_client(client, ca_key, ca_cert):
-    """One redirected connection. Failure before decryption falls through."""
+    """One redirected connection. An inspected site never falls back to the real certificate."""
     try:
         dest = original_destination(client)
     except Exception:
@@ -277,12 +301,24 @@ def handle_client(client, ca_key, ca_cert):
         if not should_inspect(dest[0], sni):
             _passthrough(client, dest)
             return
+        hostname = certificate_name(sni)
         try:
-            upstream, server_ctx = _prepare_inspect(dest, sni, ca_key, ca_cert)
+            server_ctx = _server_context(ca_key, ca_cert, hostname)
+            wrapped = server_ctx.wrap_socket(client, server_side=True)
         except Exception:
-            _passthrough(client, dest)
+            try:
+                client.close()
+            except Exception:
+                pass
             return
-        wrapped = server_ctx.wrap_socket(client, server_side=True)
+        try:
+            upstream = _open_upstream(dest, hostname)
+        except Exception:
+            try:
+                wrapped.close()
+            except Exception:
+                pass
+            return
         upstream.settimeout(None)
         wrapped.settimeout(None)
         _relay(wrapped, upstream)
