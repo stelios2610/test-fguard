@@ -1060,25 +1060,22 @@ def apply_categories(domains):
 
 
 def use_certificate_for_blocks():
-    """Answer blocked names with this firewall so the browser shows its certificate."""
+    """Let inspected names resolve, and remember which names the web filter cut."""
     if not IS_LINUX or not is_root():
         return False
     from db import database
     names = collect_block_names()
     write_block_names(names)
     lan = database.get_setting("lan_interface", "") or ""
-    addresses = lan_answer_addresses(lan)
     try:
         os.makedirs(os.path.dirname(OUR_ADDRESSES), exist_ok=True)
         with open(OUR_ADDRESSES, "w", encoding="utf-8") as handle:
-            handle.write("# The firewall addresses used for a blocked certificate.\n")
-            for ip in addresses:
-                handle.write(ip + "\n")
+            handle.write("# Public HTTPS is inspected on the path. Names are not sent here.\n")
     except OSError:
         pass
     os.makedirs(os.path.dirname(CERT_DNS), exist_ok=True)
     with open(CERT_DNS, "w", encoding="utf-8") as handle:
-        handle.write(certificate_dns_lines(web_answer_names(), addresses[0] if addresses else ""))
+        handle.write("# Inspected names resolve normally. The firewall replaces the certificate on the way.\n")
     _clear_category_dns()
     try:
         from core.web_filter import DNSMASQ_FILTER, _write_hosts_filter
@@ -1093,7 +1090,7 @@ def use_certificate_for_blocks():
         vlans = database.get_vlans()
     except Exception:
         vlans = []
-    apply_certificate_nat(lan, addresses, guest_networks(vlans))
+    apply_certificate_nat(lan, [], guest_networks(vlans))
     run(["systemctl", "restart", "dnsmasq"], timeout=60)
     return True
 

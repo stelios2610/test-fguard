@@ -1,9 +1,9 @@
 {
-  "version": "1.0.56",
+  "version": "1.0.57",
   "date": "2026-11-29",
   "product": "FGUARD",
   "changelog": [
-    "A blocked site is answered with the firewall address and shown the firewall certificate, so the browser warns that it is not trusted. Sites left open, and the guest network, keep the real certificate.",
+    "Public HTTPS on the main LAN is shown the firewall certificate and opened when that certificate is installed. A Web Filter block is not opened. Google, Microsoft, Apple, the banks, and the guest network keep the real certificate.",
     "Microsoft, Apple, Google, the banks, private networks, mail, printers, RDP, and site-to-site keep their own connection.",
     "The inspection certificate is a real CA. A camera and the phone that opens its app can be excluded by address.",
     "URL categories no longer include the ad list, and they cannot blackhole Windows or Google names. Signature rules stay on alert unless drop is chosen."

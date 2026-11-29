@@ -111,19 +111,21 @@ def our_addresses():
 
 
 def should_inspect(dest_ip, sni, suffixes=None, blocked=None, local=None):
-    """Show the firewall certificate for a blocked name.
+    """Replace the certificate on public HTTPS, the way a FortiGate policy does.
 
-    A site the web blocker left open keeps the real certificate and opens.
-    A blocked name is shown ours, including when DNS sent the browser to the firewall.
+    An exempt name keeps the real certificate. A private server does too.
+    A blocked name is still inspected: the browser sees our certificate,
+    and the real site is not opened.
     """
     host = str(sni or "").strip().lower().rstrip(".")
-    names = block_names() if blocked is None else blocked
-    if host and name_blocked(host, names):
-        if suffixes is not None and name_exempt(host, suffixes):
-            return False
-        return True
+    if host and name_exempt(host, suffixes):
+        return False
     addresses = our_addresses() if local is None else local
-    return str(dest_ip or "") in set(addresses or [])
+    if str(dest_ip or "") in set(addresses or []):
+        return True
+    if dest_is_private(dest_ip):
+        return False
+    return True
 
 
 def certificate_name(sni):
@@ -351,6 +353,47 @@ def _open_upstream(dest, hostname):
     return upstream_ctx.wrap_socket(raw, server_hostname=hostname or None)
 
 
+def block_response(host):
+    """Page shown after the firewall certificate, when the web filter cut the name."""
+    safe = (
+        str(host or "this site")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+    body = (
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Blocked</title></head>"
+        "<body><h1>Αυτή η σελίδα έχει κοπεί από το firewall.</h1><p>%s</p></body></html>"
+        % safe
+    ).encode("utf-8")
+    header = (
+        "HTTP/1.1 403 Forbidden\r\n"
+        "Content-Type: text/html; charset=utf-8\r\n"
+        "Content-Length: %d\r\n"
+        "Connection: close\r\n\r\n" % len(body)
+    ).encode("ascii")
+    return header + body
+
+
+def _send_block_page(wrapped, host):
+    """Answer the browser once it has accepted the firewall certificate."""
+    try:
+        wrapped.settimeout(5)
+        data = b""
+        while b"\r\n\r\n" not in data and len(data) < 8192:
+            chunk = wrapped.recv(2048)
+            if not chunk:
+                break
+            data += chunk
+        wrapped.sendall(block_response(host))
+    except Exception:
+        pass
+    try:
+        wrapped.close()
+    except Exception:
+        pass
+
+
 def handle_client(client, ca_key, ca_cert):
     """One redirected connection. An inspected site never falls back to the real certificate."""
     try:
@@ -374,11 +417,20 @@ def handle_client(client, ca_key, ca_cert):
             except Exception:
                 pass
             return
+        if name_blocked(sni, block_names()):
+            _send_block_page(wrapped, hostname)
+            return
         try:
-            wrapped.close()
+            upstream = _open_upstream(dest, hostname)
         except Exception:
-            pass
-        return
+            try:
+                wrapped.close()
+            except Exception:
+                pass
+            return
+        upstream.settimeout(None)
+        wrapped.settimeout(None)
+        _relay(wrapped, upstream)
     except Exception:
         try:
             client.close()
