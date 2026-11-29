@@ -18,8 +18,8 @@ from core.platform import run
 from core.traffic_security import DNS_KEEP, PRIVATE_NETS, TLS_DIR
 
 LEAF_DIR = os.path.join(TLS_DIR, "leaves")
-OPEN_NAMES = "/etc/fguard/tls-open-names.txt"
-_open_cache = (-1.0, ())
+BLOCK_NAMES = "/etc/fguard/tls-block-names.txt"
+_block_cache = (-1.0, frozenset())
 _SAFE_NAME = re.compile(r"[^a-z0-9.-]")
 _leaf_lock = threading.Lock()
 
@@ -51,43 +51,56 @@ def name_exempt(host, suffixes=None):
     return False
 
 
-def open_suffixes():
-    """Names the web blocker left open. Read from disk so a toggle applies without a restart."""
-    global _open_cache
+def name_blocked(host, names):
+    """True when the name, or a name above it, is on the block list."""
+    host = str(host or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    names = set(names or [])
+    parts = host.split(".")
+    for index in range(len(parts) - 1):
+        if ".".join(parts[index:]) in names:
+            return True
+    return host in names
+
+
+def block_names():
+    """Blocked names. The file is reread when the web blocker changes it."""
+    global _block_cache
     try:
-        mtime = os.path.getmtime(OPEN_NAMES)
+        mtime = os.path.getmtime(BLOCK_NAMES)
     except OSError:
-        return ()
-    if _open_cache[0] == mtime:
-        return _open_cache[1]
-    names = []
+        return frozenset()
+    if _block_cache[0] == mtime:
+        return _block_cache[1]
+    found = set()
     try:
-        with open(OPEN_NAMES, encoding="utf-8", errors="ignore") as handle:
+        with open(BLOCK_NAMES, encoding="utf-8", errors="ignore") as handle:
             for line in handle:
                 name = line.strip().lower().rstrip(".")
                 if name and not name.startswith("#"):
-                    names.append(name)
+                    found.add(name)
     except OSError:
-        names = []
-    _open_cache = (mtime, tuple(names))
-    return _open_cache[1]
+        found = set()
+    _block_cache = (mtime, frozenset(found))
+    return _block_cache[1]
 
 
-def should_inspect(dest_ip, sni, suffixes=None):
-    """Decrypt public internet traffic. A missing name is still inspected.
+def should_inspect(dest_ip, sni, suffixes=None, blocked=None):
+    """Show the firewall certificate only for a blocked public site.
 
-    Treating an unread name as exempt is what let the site's own certificate
-    through. Exempt names, and names the web blocker left open, keep the real
-    certificate only when we actually saw the name.
+    A site the web blocker left open keeps the real certificate and opens.
+    A blocked site is shown ours, so the browser says the certificate is not trusted.
     """
     if dest_is_private(dest_ip):
         return False
     host = str(sni or "").strip().lower().rstrip(".")
-    if host and name_exempt(host, suffixes):
+    if not host:
         return False
-    if host and suffixes is None and name_exempt(host, open_suffixes()):
+    names = block_names() if blocked is None else blocked
+    if suffixes is not None and name_exempt(host, suffixes):
         return False
-    return True
+    return name_blocked(host, names)
 
 
 def certificate_name(sni):
@@ -339,16 +352,10 @@ def handle_client(client, ca_key, ca_cert):
                 pass
             return
         try:
-            upstream = _open_upstream(dest, hostname)
+            wrapped.close()
         except Exception:
-            try:
-                wrapped.close()
-            except Exception:
-                pass
-            return
-        upstream.settimeout(None)
-        wrapped.settimeout(None)
-        _relay(wrapped, upstream)
+            pass
+        return
     except Exception:
         try:
             client.close()

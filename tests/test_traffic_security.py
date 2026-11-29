@@ -159,7 +159,7 @@ def test_private_networks_and_rdp_stay_off_the_queue():
 def test_fortigate_policy_inspects_only_public_names():
     import struct
     from core.tls_dispatch import (
-        certificate_name, client_hello_ready, dest_is_private, name_exempt, parse_sni, should_inspect,
+        certificate_name, client_hello_ready, dest_is_private, name_blocked, name_exempt, parse_sni, should_inspect,
     )
 
     assert dest_is_private("192.168.0.40")
@@ -170,10 +170,13 @@ def test_fortigate_policy_inspects_only_public_names():
     assert name_exempt("update.microsoft.com")
     assert name_exempt("notmicrosoft.com") is False
     assert name_exempt("")
-    assert should_inspect("192.168.1.20", "mail.example") is False
+    assert should_inspect("192.168.1.20", "bwin.com", blocked={"bwin.com"}) is False
     assert should_inspect("1.1.1.1", "login.microsoftonline.com") is False
-    assert should_inspect("1.1.1.1", "news.example")
-    assert should_inspect("1.1.1.1", "")
+    assert should_inspect("1.1.1.1", "news.example") is False
+    assert should_inspect("1.1.1.1", "www.youtube.com") is False
+    assert should_inspect("1.1.1.1", "www.bwin.com", blocked={"bwin.com"})
+    assert name_blocked("www.bwin.com", {"bwin.com"})
+    assert should_inspect("1.1.1.1", "") is False
     assert certificate_name("www.wikipedia.org") == "www.wikipedia.org"
     assert certificate_name("") == "inspect.invalid"
 
@@ -188,7 +191,8 @@ def test_fortigate_policy_inspects_only_public_names():
     assert parse_sni(b"not-tls") == ""
     assert client_hello_ready(record)
     assert client_hello_ready(record[:12]) is False
-    assert should_inspect("185.15.58.224", "www.wikipedia.org")
+    assert should_inspect("185.15.58.224", "www.wikipedia.org") is False
+    assert should_inspect("185.15.58.224", "www.wikipedia.org", blocked={"wikipedia.org"})
     assert name_exempt("www.wikipedia.org") is False
 
     padding = struct.pack("!HH", 21, 1400) + (b"\x00" * 1400)

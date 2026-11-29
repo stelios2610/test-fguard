@@ -21,6 +21,7 @@ SURICATA_YAML = "/etc/suricata/fguard-ips.yaml"
 RULES_DIR = "/var/lib/suricata/fguard"
 APP_RULES = os.path.join(RULES_DIR, "fguard-apps.rules")
 CATEGORY_DNS = "/etc/dnsmasq.d/fguard-categories.conf"
+BLOCK_NAMES = "/etc/fguard/tls-block-names.txt"
 FILESTORE = "/var/lib/suricata/fguard-files"
 TLS_DIR = "/etc/fguard/tls-inspect"
 TLS_CONTENT = "/var/log/fguard-tls-content"
@@ -835,22 +836,138 @@ def apply_app_rules(apps):
     return True, "Application rules written"
 
 
+def tls_certificate_blocks():
+    """True when a blocked site should show the firewall certificate instead of a dead DNS name."""
+    try:
+        from db import database
+        return database.get_setting("tls_inspect_enabled", "0") == "1"
+    except Exception:
+        return False
+
+
+def write_block_names(names):
+    """Names whose HTTPS connection is shown the firewall certificate."""
+    cleaned = []
+    seen = set()
+    for name in names or []:
+        item = str(name or "").strip().lower().rstrip(".")
+        if not item or item in seen or item.startswith("#"):
+            continue
+        seen.add(item)
+        cleaned.append(item)
+    try:
+        os.makedirs(os.path.dirname(BLOCK_NAMES), exist_ok=True)
+        with open(BLOCK_NAMES, "w", encoding="utf-8") as handle:
+            handle.write("# Blocked names show the firewall certificate.\n")
+            for item in cleaned:
+                handle.write(item + "\n")
+    except OSError:
+        return False
+    return True
+
+
+def collect_block_names(extra=None):
+    """Category feed plus web blocker blocks, minus names left open."""
+    names = []
+    seen = set()
+    for name in list(extra or []):
+        item = str(name or "").strip().lower().rstrip(".")
+        if item and item not in seen:
+            seen.add(item)
+            names.append(item)
+    if os.path.isfile(CATEGORY_DOMAINS):
+        try:
+            with open(CATEGORY_DOMAINS, encoding="utf-8", errors="ignore") as handle:
+                for line in handle:
+                    item = line.strip().lower().rstrip(".")
+                    if item and item not in seen:
+                        seen.add(item)
+                        names.append(item)
+        except OSError:
+            pass
+    opened = set()
+    try:
+        from core.web_filter import _get_blocked_domains, open_domains
+        opened = open_domains()
+        for item in _get_blocked_domains():
+            item = str(item or "").strip().lower().rstrip(".")
+            if item and item not in seen:
+                seen.add(item)
+                names.append(item)
+    except Exception:
+        opened = set()
+    return [item for item in names if not domain_left_open(item, opened)]
+
+
+def _clear_category_dns():
+    os.makedirs(os.path.dirname(CATEGORY_DNS), exist_ok=True)
+    with open(CATEGORY_DNS, "w", encoding="utf-8") as handle:
+        handle.write("# FGUARD category feed. Shown through the firewall certificate.\n")
+
+
 def apply_categories(domains):
     if not IS_LINUX or not is_root():
         return False, "Category DNS requires Linux root"
     os.makedirs(os.path.dirname(CATEGORY_DNS), exist_ok=True)
-    with open(CATEGORY_DNS, "w", encoding="utf-8") as handle:
-        handle.write(dnsmasq_lines(domains))
     try:
         os.makedirs(RULES_DIR, exist_ok=True)
         with open(CATEGORY_DOMAINS, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(domains) + "\n")
+            handle.write("\n".join(domains) + ("\n" if domains else ""))
     except OSError:
         pass
+    if tls_certificate_blocks():
+        _clear_category_dns()
+        write_block_names(collect_block_names(domains))
+    else:
+        with open(CATEGORY_DNS, "w", encoding="utf-8") as handle:
+            handle.write(dnsmasq_lines(domains))
+        write_block_names([])
     ok, _, err = run(["systemctl", "restart", "dnsmasq"], timeout=20)
     if not ok:
         return False, err or "dnsmasq did not restart"
     return True, "%d domains installed" % len(domains)
+
+
+def use_certificate_for_blocks():
+    """Stop sinking blocked names in DNS so the browser can see the firewall certificate."""
+    if not IS_LINUX or not is_root():
+        return False
+    names = collect_block_names()
+    write_block_names(names)
+    _clear_category_dns()
+    try:
+        from core.web_filter import DNSMASQ_FILTER
+        os.makedirs(os.path.dirname(DNSMASQ_FILTER), exist_ok=True)
+        with open(DNSMASQ_FILTER, "w", encoding="utf-8") as handle:
+            handle.write("# FGUARD web filter. Blocked HTTPS shows the firewall certificate.\n")
+    except Exception:
+        pass
+    run(["systemctl", "restart", "dnsmasq"], timeout=20)
+    return True
+
+
+def restore_dns_blocks():
+    """Put the DNS blocks back when HTTPS inspection is turned off."""
+    if not IS_LINUX or not is_root():
+        return False
+    domains = []
+    if os.path.isfile(CATEGORY_DOMAINS):
+        try:
+            with open(CATEGORY_DOMAINS, encoding="utf-8", errors="ignore") as handle:
+                domains = [line.strip() for line in handle if line.strip()]
+        except OSError:
+            domains = []
+    os.makedirs(os.path.dirname(CATEGORY_DNS), exist_ok=True)
+    with open(CATEGORY_DNS, "w", encoding="utf-8") as handle:
+        handle.write(dnsmasq_lines(domains))
+    write_block_names([])
+    try:
+        from core.web_filter import DNSMASQ_FILTER, _get_blocked_domains, _write_dnsmasq_filter
+        _write_dnsmasq_filter(_get_blocked_domains())
+    except Exception:
+        pass
+    run(["systemctl", "restart", "dnsmasq"], timeout=20)
+    return True
 
 
 def remove_categories():
@@ -1062,11 +1179,7 @@ def enable_tls(confirmed, lan_iface):
     apply_tls_ipv6(ifaces)
     apply_tls_raw(ifaces)
     apply_tls_guest(ifaces, guest_networks(vlans))
-    try:
-        from core.web_filter import open_domains, write_tls_open_names
-        write_tls_open_names(open_domains())
-    except Exception:
-        pass
+    use_certificate_for_blocks()
     command, root = inspection_command(plan)
     unit = (
         "[Unit]\nDescription=FGUARD HTTPS inspection\n\n"
@@ -1097,6 +1210,7 @@ def disable_tls():
         _drop_comment_rules("filter", "fguard_tls_guest")
         _drop_comment_rules("raw", "fguard_tls_guest")
         run(["systemctl", "disable", "--now", "fguard-tls"])
+        restore_dns_blocks()
     return True, "HTTPS inspection stopped"
 
 
@@ -1198,11 +1312,6 @@ def update_category_feeds():
 def refresh_web_blocker_policy():
     """Rebuild the category list after the web blocker changes. Empty means the chosen categories are off."""
     from db import database
-    try:
-        from core.web_filter import open_domains, write_tls_open_names
-        write_tls_open_names(open_domains())
-    except Exception:
-        pass
     if database.get_setting("traffic_categories_enabled", "0") != "1":
         return False
     domains, errors = update_category_feeds()

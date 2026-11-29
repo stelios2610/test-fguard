@@ -64,9 +64,6 @@ BUILTIN_CATEGORIES = {
 }
 
 
-TLS_OPEN_NAMES = "/etc/fguard/tls-open-names.txt"
-
-
 def _normalize_domain(pattern):
     pattern = re.sub(r"^https?://", "", str(pattern or "").strip().lower()).split("/")[0]
     if pattern.startswith("*."):
@@ -103,20 +100,6 @@ def open_domains():
                 opened.add(name)
     opened.discard("")
     return opened
-
-
-def write_tls_open_names(names):
-    """The inspection process reads this file. A name here keeps the real certificate."""
-    try:
-        os.makedirs(os.path.dirname(TLS_OPEN_NAMES), exist_ok=True)
-        with open(TLS_OPEN_NAMES, "w", encoding="utf-8") as handle:
-            handle.write("# Web blocker names left open\n")
-            for name in sorted(set(names)):
-                if name:
-                    handle.write(name + "\n")
-        return True
-    except OSError:
-        return False
 
 
 def _get_blocked_domains():
@@ -359,7 +342,17 @@ def apply_filters():
     domains = _get_blocked_domains()
 
     if IS_LINUX:
-        ok, msg = _write_dnsmasq_filter(domains)
+        show_certificate = False
+        try:
+            from core.traffic_security import tls_certificate_blocks, use_certificate_for_blocks
+            show_certificate = tls_certificate_blocks()
+        except Exception:
+            show_certificate = False
+        if show_certificate:
+            ok, msg = _write_dnsmasq_filter([])
+            use_certificate_for_blocks()
+        else:
+            ok, msg = _write_dnsmasq_filter(domains)
         _write_hosts_filter(domains)
         run(["systemctl", "restart", "dnsmasq"])
         _apply_dns_redirect()
@@ -375,11 +368,7 @@ def apply_filters():
 
 
 def _sync_inspection_policy():
-    """Category feeds and HTTPS exemptions follow the web blocker."""
-    try:
-        write_tls_open_names(open_domains())
-    except Exception:
-        pass
+    """Category feeds follow the web blocker. HTTPS inspection still shows its certificate."""
     try:
         from core import traffic_security
         traffic_security.refresh_web_blocker_policy()
