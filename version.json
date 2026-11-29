@@ -1,10 +1,10 @@
 {
-  "version": "1.0.50",
+  "version": "1.0.59",
   "date": "2026-11-29",
   "product": "FGUARD",
   "changelog": [
-    "One update. HTTPS inspection decrypts only internet traffic. Site-to-site, mail, printers, and RDP keep their own connection.",
-    "Microsoft, Apple, Google, and the banks keep their real certificate. If decryption cannot start, the connection passes through.",
+    "HTTPS from every private address is inspected, whichever network port it arrives on. IPv6 and HTTP/3 can no longer keep the site certificate. Google, Microsoft, Apple, the banks, and a separate guest network keep the real certificate.",
+    "Microsoft, Apple, Google, the banks, private networks, mail, printers, RDP, and site-to-site keep their own connection.",
     "The inspection certificate is a real CA. A camera and the phone that opens its app can be excluded by address.",
     "URL categories no longer include the ad list, and they cannot blackhole Windows or Google names. Signature rules stay on alert unless drop is chosen."
   ]

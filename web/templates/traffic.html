@@ -22,7 +22,7 @@
     </div>
     <div>
       <div class="card-title">URL categories</div>
-      <p class="text-muted">Malware, phishing, adult, and gambling from the Block List Project. DNS only. Ads stay off, because those lists break normal sites. HTTPS is not decrypted.</p>
+      <p class="text-muted">Malware, phishing, adult, and gambling, but only for the categories still enabled in Web Filter. A category turned off there, or a domain set to ALLOW, stays open. With HTTPS inspection on, a blocked name is not opened after the firewall certificate.</p>
       <button class="btn btn-success" onclick="setCategories(true)">Download and enable</button>
       <button class="btn btn-secondary" onclick="setCategories(false)">Disable</button>
       <div class="text-muted" style="margin-top:8px">Status: {{ 'on' if traffic.categories_enabled else 'off' }}</div>
@@ -36,7 +36,7 @@
     </div>
     <div>
       <div class="card-title">HTTPS inspection</div>
-      <p class="text-muted">Decrypts internet HTTPS only, the way a firewall policy does. Other sites, mail, and printers keep their own certificate. Names such as Microsoft, Apple, Google, and the banks are exempt and keep theirs too. If decryption cannot start, the real certificate is passed through. Clients need this firewall's CA as a trusted root. <a href="/api/traffic/ca">Download CA</a></p>
+      <p class="text-muted">On the main LAN, public HTTPS is shown this firewall certificate. A computer with the CA installed opens the page. A computer without it is warned. Google, Microsoft, Apple, the banks, and the guest network keep the real certificate. A Web Filter block does not open the real site. <a href="/api/traffic/ca">Download CA</a></p>
       <label style="display:block;margin:8px 0"><input type="checkbox" id="tls-confirm"> I confirm clients will install the firewall CA</label>
       <button class="btn btn-danger" onclick="setTls(true)">Download and enable</button>
       <button class="btn btn-secondary" onclick="setTls(false)">Disable</button>

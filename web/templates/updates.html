@@ -95,13 +95,23 @@
 </div>
 
 <script>
+document.addEventListener('DOMContentLoaded', () => {
+  if (sessionStorage.getItem('fguard-update-checked') === '1') {
+    sessionStorage.removeItem('fguard-update-checked');
+    return;
+  }
+  sessionStorage.setItem('fguard-update-checked', '1');
+  checkNow();
+});
+
 async function checkNow() {
   const btn = document.getElementById('btn-check');
   btn.textContent = 'Checking...'; btn.disabled = true;
   try {
     const r = await fetch('/api/update/check', {method:'POST'});
     const d = await r.json();
-    toast(d.available ? ('Update v'+d.version+' available') : 'Already up to date', d.available ? 'success' : 'info');
+    const text = d.error ? d.error : (d.available ? ('Update v'+d.version+' available') : 'Already up to date');
+    toast(text, d.error ? 'error' : (d.available ? 'success' : 'info'));
     setTimeout(() => location.reload(), 1200);
   } catch(e) { toast('Check failed: '+e.message, 'error'); }
   finally { btn.textContent = 'Check Now'; btn.disabled = false; }

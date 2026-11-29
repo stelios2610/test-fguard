@@ -69,7 +69,9 @@ def _version_tuple(v):
 
 
 def _fetch(url):
-    request = urllib.request.Request(url, headers={"Cache-Control": "no-cache"})
+    if url.startswith(UPDATE_REPO_RAW + "/version.json"):
+        url = "%s%scb=%d" % (url, "&" if "?" in url else "?", int(datetime.now().timestamp()))
+    request = urllib.request.Request(url, headers={"Cache-Control": "no-cache", "Pragma": "no-cache"})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return response.read()

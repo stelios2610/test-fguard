@@ -21,6 +21,9 @@ SURICATA_YAML = "/etc/suricata/fguard-ips.yaml"
 RULES_DIR = "/var/lib/suricata/fguard"
 APP_RULES = os.path.join(RULES_DIR, "fguard-apps.rules")
 CATEGORY_DNS = "/etc/dnsmasq.d/fguard-categories.conf"
+CERT_DNS = "/etc/dnsmasq.d/fguard-certificate.conf"
+BLOCK_NAMES = "/etc/fguard/tls-block-names.txt"
+OUR_ADDRESSES = "/etc/fguard/tls-our-addresses.txt"
 FILESTORE = "/var/lib/suricata/fguard-files"
 TLS_DIR = "/etc/fguard/tls-inspect"
 TLS_CONTENT = "/var/log/fguard-tls-content"
@@ -37,6 +40,13 @@ CATEGORY_FEEDS = {
     "Phishing": "https://raw.githubusercontent.com/blocklistproject/Lists/master/phishing.txt",
     "Adult": "https://raw.githubusercontent.com/blocklistproject/Lists/master/porn.txt",
     "Gambling": "https://raw.githubusercontent.com/blocklistproject/Lists/master/gambling.txt",
+}
+# Same names as the web blocker categories. A category left off there stays open here.
+FEED_CATEGORY = {
+    "Malware": "Malware",
+    "Phishing": "Phishing",
+    "Adult": "Adult Content",
+    "Gambling": "Gambling",
 }
 
 TLS_BYPASS = (
@@ -267,6 +277,62 @@ def dnsmasq_lines(domains):
     return "\n".join(lines)
 
 
+def certificate_dns_lines(domains, address):
+    """Send a blocked name to the firewall so the browser can see its certificate."""
+    lines = ["# Blocked names are answered with the firewall address."]
+    ip = str(address or "").strip()
+    seen = set()
+    for domain in domains or []:
+        name = str(domain or "").strip().lower().rstrip(".")
+        if not name or name in seen or not ip:
+            continue
+        seen.add(name)
+        lines.append("address=/%s/%s" % (name, ip))
+    lines.append("")
+    return "\n".join(lines)
+
+
+def parse_iface_ipv4(text):
+    """First IPv4 address in `ip addr` output."""
+    for line in str(text or "").splitlines():
+        parts = line.split()
+        if "inet" not in parts:
+            continue
+        ip = parts[parts.index("inet") + 1].split("/")[0]
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        return ip
+    return ""
+
+
+def own_redirect_rules(lan_iface, addresses, port=8443):
+    """Catch HTTPS aimed at the firewall itself. The private bypass would otherwise skip it."""
+    rules = []
+    for lan in lan_ifaces(lan_iface):
+        for ip in addresses or []:
+            rules.append([
+                "-i", lan, "-p", "tcp", "-d", str(ip), "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_cert",
+                "-j", "REDIRECT", "--to-ports", str(port),
+            ])
+    return rules
+
+
+def guest_dns_rules(networks, resolver="1.1.1.1"):
+    """Guest DNS skips the firewall answer and resolves the real site."""
+    rules = []
+    for net in networks or []:
+        for proto in ("udp", "tcp"):
+            rules.append([
+                "-s", net, "-p", proto, "--dport", "53",
+                "-m", "comment", "--comment", "fguard_tls_guest_dns",
+                "-j", "DNAT", "--to-destination", "%s:53" % resolver,
+            ])
+    return rules
+
+
 def fetch_feed(url, limit=MAX_FEED_BYTES):
     if not str(url).startswith("https://"):
         raise ValueError("category feed must be https")
@@ -371,22 +437,75 @@ def parse_tls_exclusions(text):
     return found
 
 
+def tls_source_redirect_rules(port=8443):
+    """Redirect private clients on any interface. The LAN port name is often wrong."""
+    rules = []
+    for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"):
+        rules.append([
+            "-p", "tcp", "-s", net, "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_inspect",
+            "-j", "REDIRECT", "--to-ports", str(port),
+        ])
+    return rules
+
+
+def tls_global_raw_rules():
+    """Drop HTTP/3 and IPv6 web from every port, not only the named LAN port.
+
+    A phone that still has an IPv6 or HTTP/3 path shows the site's own certificate.
+    """
+    v4 = []
+    for net in PRIVATE_NETS:
+        v4.append([
+            "-p", "udp", "-d", net, "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_raw", "-j", "RETURN",
+        ])
+    for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"):
+        v4.append([
+            "-p", "udp", "-s", net, "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_raw", "-j", "DROP",
+        ])
+    v6 = []
+    for net in ("fc00::/7", "fe80::/10"):
+        for proto in ("tcp", "udp"):
+            v6.append([
+                "-p", proto, "-d", net, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_raw", "-j", "RETURN",
+            ])
+    for proto in ("udp", "tcp"):
+        v6.append([
+            "-p", proto, "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_raw", "-j", "DROP",
+        ])
+    return v4, v6
+
+
 def tls_exclude_rules(lan_iface, addresses):
     """Rules that let these sources keep their own HTTPS connection."""
-    lan = (lan_iface or "").strip()
     nat_rules = []
     filter_rules = []
-    if not lan:
+    lans = lan_ifaces(lan_iface)
+    if not lans:
         return nat_rules, filter_rules
     for address in addresses or []:
         nat_rules.append([
-            "-i", lan, "-p", "tcp", "-s", address, "--dport", "443",
+            "-p", "tcp", "-s", address, "--dport", "443",
             "-m", "comment", "--comment", "fguard_tls_exclude", "-j", "RETURN",
         ])
         filter_rules.append([
-            "-i", lan, "-p", "udp", "-s", address, "--dport", "443",
+            "-p", "udp", "-s", address, "--dport", "443",
             "-m", "comment", "--comment", "fguard_tls_exclude", "-j", "ACCEPT",
         ])
+    for lan in lans:
+        for address in addresses or []:
+            nat_rules.append([
+                "-i", lan, "-p", "tcp", "-s", address, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_exclude", "-j", "RETURN",
+            ])
+            filter_rules.append([
+                "-i", lan, "-p", "udp", "-s", address, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_exclude", "-j", "ACCEPT",
+            ])
     return nat_rules, filter_rules
 
 
@@ -401,23 +520,216 @@ def category_domain_safe(domain):
     return True
 
 
+def lan_ifaces(value):
+    """One interface, a comma-separated list, or a list of names."""
+    if isinstance(value, (list, tuple)):
+        items = value
+    else:
+        items = str(value or "").split(",")
+    found = []
+    for item in items:
+        name = str(item or "").strip()
+        if name and name not in found:
+            found.append(name)
+    return found
+
+
+def inspection_ifaces(lan_value, vlans=None):
+    """The configured LAN, plus VLAN interfaces in the LAN zone.
+
+    A guest or optional VLAN is not included. Clients there keep the real certificate.
+    """
+    found = lan_ifaces(lan_value)
+    for row in vlans or []:
+        if str(row.get("enabled", 1)) in ("0", "False", "false"):
+            continue
+        if str(row.get("zone") or "").strip().upper() != "LAN":
+            continue
+        parent = str(row.get("parent_interface") or "").strip()
+        vid = str(row.get("vlan_id") or "").strip()
+        if not parent or not vid.isdigit():
+            continue
+        name = "%s.%s" % (parent, int(vid))
+        if name not in found:
+            found.append(name)
+    return found
+
+
+def feed_kept(feed_name, enabled_map):
+    """False when the matching web blocker category is turned off."""
+    category = FEED_CATEGORY.get(feed_name)
+    if not category:
+        return False
+    return bool((enabled_map or {}).get(category, True))
+
+
+def domains_overlap(left, right):
+    """True when one name would also catch the other in DNS or TLS."""
+    left = str(left or "").strip().lower().rstrip(".")
+    right = str(right or "").strip().lower().rstrip(".")
+    if not left or not right:
+        return False
+    return left == right or left.endswith("." + right) or right.endswith("." + left)
+
+
+def domain_left_open(domain, open_names):
+    """True when the web blocker left this name, or a name under it, open."""
+    return any(domains_overlap(domain, item) for item in (open_names or []))
+
+
+def guest_networks(vlans):
+    """Subnets of VLANs marked as guest. They stay off HTTPS inspection."""
+    found = []
+    for row in vlans or []:
+        if str(row.get("enabled", 1)) in ("0", "False", "false"):
+            continue
+        label = " ".join([
+            str(row.get("name") or ""),
+            str(row.get("description") or ""),
+        ]).lower()
+        if "guest" not in label and "επισκεπ" not in label and "visitor" not in label:
+            continue
+        ip = str(row.get("ip_address") or "").strip()
+        mask = str(row.get("netmask") or "255.255.255.0").strip() or "255.255.255.0"
+        if not ip:
+            continue
+        try:
+            net = str(ipaddress.ip_network("%s/%s" % (ip, mask), strict=False))
+        except ValueError:
+            continue
+        if net not in found:
+            found.append(net)
+    return found
+
+
+def guest_bypass_rules(lan_iface, networks):
+    """Let these sources keep the site certificate, on whichever port they arrive."""
+    del lan_iface
+    rules = []
+    for net in networks or []:
+        for proto in ("tcp", "udp"):
+            rules.append([
+                "-p", proto, "-s", net, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_guest", "-j", "RETURN",
+            ])
+    return rules
+
+
 def tls_private_rules(lan_iface):
     """Leave HTTPS to other private networks on the real certificate."""
-    lan = (lan_iface or "").strip()
     nat_rules = []
     filter_rules = []
-    if not lan:
-        return nat_rules, filter_rules
-    for net in PRIVATE_NETS:
-        nat_rules.append([
-            "-i", lan, "-p", "tcp", "-d", net, "--dport", "443",
-            "-m", "comment", "--comment", "fguard_tls_private", "-j", "RETURN",
-        ])
-        filter_rules.append([
-            "-i", lan, "-p", "udp", "-d", net, "--dport", "443",
-            "-m", "comment", "--comment", "fguard_quic_private", "-j", "ACCEPT",
-        ])
+    for lan in lan_ifaces(lan_iface):
+        for net in PRIVATE_NETS:
+            nat_rules.append([
+                "-i", lan, "-p", "tcp", "-d", net, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_private", "-j", "RETURN",
+            ])
+            filter_rules.append([
+                "-i", lan, "-p", "udp", "-d", net, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_quic_private", "-j", "ACCEPT",
+            ])
     return nat_rules, filter_rules
+
+
+def tls_ipv6_rules(lan_iface):
+    """Send LAN web traffic that left on IPv6 back to IPv4.
+
+    Inspection redirects IPv4 only. A browser that reaches the site over IPv6
+    or HTTP/3 keeps the site's own certificate, so the warning never appears.
+    Private and tunnel destinations stay on IPv6.
+    """
+    rules = []
+    for lan in lan_ifaces(lan_iface):
+        for net in ("fc00::/7", "fe80::/10"):
+            for proto in ("tcp", "udp"):
+                rules.append([
+                    "-i", lan, "-p", proto, "-d", net, "--dport", "443",
+                    "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "RETURN",
+                ])
+        for iface in ("tun+", "wg+", "ipsec+", "vti+"):
+            for proto in ("tcp", "udp"):
+                rules.append([
+                    "-i", lan, "-o", iface, "-p", proto, "--dport", "443",
+                    "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "RETURN",
+                ])
+        rules.append([
+            "-i", lan, "-p", "udp", "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "DROP",
+        ])
+        rules.append([
+            "-i", lan, "-p", "tcp", "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_ipv6", "-j", "REJECT",
+            "--reject-with", "tcp-reset",
+        ])
+    return rules
+
+
+def tls_nft_script(guest_nets=None, exclude=None):
+    """Catch private clients on every port. The nft command may be missing; iptables does the same."""
+    def safe_nets(items):
+        found = []
+        for item in items or []:
+            text = str(item).strip()
+            if re.match(r"^[0-9.]+(?:/[0-9]+)?$", text):
+                found.append(text)
+        return found
+
+    lines = [
+        "table inet fguard_tls {",
+        "  chain pre {",
+        "    type filter hook prerouting priority -300; policy accept;",
+        "    ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 } udp dport 443 return",
+        "    ip6 daddr { fc00::/7, fe80::/10 } tcp dport 443 return",
+        "    ip6 daddr { fc00::/7, fe80::/10 } udp dport 443 return",
+    ]
+    for net in safe_nets(guest_nets) + safe_nets(exclude):
+        lines.append("    ip saddr %s udp dport 443 return" % net)
+    lines += [
+        "    udp dport 443 drop",
+        "    meta nfproto ipv6 tcp dport 443 drop",
+        "    meta nfproto ipv6 udp dport 443 drop",
+        "  }",
+        "  chain natpre {",
+        "    type nat hook prerouting priority dstnat; policy accept;",
+        "    ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 } tcp dport 443 return",
+    ]
+    for net in safe_nets(guest_nets) + safe_nets(exclude):
+        lines.append("    ip saddr %s tcp dport 443 return" % net)
+    lines += [
+        "    ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } tcp dport 443 redirect to :8443",
+        "  }",
+        "}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def tls_raw_rules(lan_iface):
+    """Block HTTP/3 and IPv6 web before an old flow can skip the filter table."""
+    rules_v4 = []
+    rules_v6 = []
+    for lan in lan_ifaces(lan_iface):
+        for net in PRIVATE_NETS:
+            rules_v4.append([
+                "-i", lan, "-p", "udp", "-d", net, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_raw", "-j", "RETURN",
+            ])
+        rules_v4.append([
+            "-i", lan, "-p", "udp", "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_raw", "-j", "DROP",
+        ])
+        for net in ("fc00::/7", "fe80::/10"):
+            for proto in ("tcp", "udp"):
+                rules_v6.append([
+                    "-i", lan, "-p", proto, "-d", net, "--dport", "443",
+                    "-m", "comment", "--comment", "fguard_tls_raw", "-j", "RETURN",
+                ])
+        for proto in ("udp", "tcp"):
+            rules_v6.append([
+                "-i", lan, "-p", proto, "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_raw", "-j", "DROP",
+            ])
+    return rules_v4, rules_v6
 
 
 # Mail, printing, and RDP. Both directions: the request and the reply.
@@ -689,22 +1001,243 @@ def apply_app_rules(apps):
     return True, "Application rules written"
 
 
+def tls_certificate_blocks():
+    """True when a blocked site should show the firewall certificate instead of a dead DNS name."""
+    try:
+        from db import database
+        return database.get_setting("tls_inspect_enabled", "0") == "1"
+    except Exception:
+        return False
+
+
+def write_block_names(names):
+    """Names whose HTTPS connection is shown the firewall certificate."""
+    cleaned = []
+    seen = set()
+    for name in names or []:
+        item = str(name or "").strip().lower().rstrip(".")
+        if not item or item in seen or item.startswith("#"):
+            continue
+        seen.add(item)
+        cleaned.append(item)
+    try:
+        os.makedirs(os.path.dirname(BLOCK_NAMES), exist_ok=True)
+        with open(BLOCK_NAMES, "w", encoding="utf-8") as handle:
+            handle.write("# Blocked names show the firewall certificate.\n")
+            for item in cleaned:
+                handle.write(item + "\n")
+    except OSError:
+        return False
+    return True
+
+
+def collect_block_names(extra=None):
+    """Category feed plus web blocker blocks, minus names left open."""
+    names = []
+    seen = set()
+    for name in list(extra or []):
+        item = str(name or "").strip().lower().rstrip(".")
+        if item and item not in seen:
+            seen.add(item)
+            names.append(item)
+    if os.path.isfile(CATEGORY_DOMAINS):
+        try:
+            with open(CATEGORY_DOMAINS, encoding="utf-8", errors="ignore") as handle:
+                for line in handle:
+                    item = line.strip().lower().rstrip(".")
+                    if item and item not in seen:
+                        seen.add(item)
+                        names.append(item)
+        except OSError:
+            pass
+    opened = set()
+    try:
+        from core.web_filter import _get_blocked_domains, open_domains
+        opened = open_domains()
+        for item in _get_blocked_domains():
+            item = str(item or "").strip().lower().rstrip(".")
+            if item and item not in seen:
+                seen.add(item)
+                names.append(item)
+    except Exception:
+        opened = set()
+    try:
+        from db import database
+        for rule in database.get_proxy_rules():
+            if not rule.get("enabled") or (rule.get("action") or "").upper() != "BLOCK":
+                continue
+            item = str(rule.get("pattern") or "").strip().lower().lstrip(".").rstrip(".")
+            if item and " " not in item and "/" not in item and "." in item and item not in seen:
+                seen.add(item)
+                names.append(item)
+    except Exception:
+        pass
+    return [item for item in names if not domain_left_open(item, opened)]
+
+
+def _clear_category_dns():
+    os.makedirs(os.path.dirname(CATEGORY_DNS), exist_ok=True)
+    with open(CATEGORY_DNS, "w", encoding="utf-8") as handle:
+        handle.write("# FGUARD category feed. Shown through the firewall certificate.\n")
+
+
+def lan_answer_addresses(lan_value):
+    """IPv4 addresses of the inspected LAN. Blocked names are answered with the first one."""
+    found = []
+    if not IS_LINUX:
+        return found
+    for iface in lan_ifaces(lan_value):
+        ok, out, _ = run(["ip", "-4", "addr", "show", "dev", iface])
+        if not ok:
+            continue
+        ip = parse_iface_ipv4(out or "")
+        if ip and ip not in found:
+            found.append(ip)
+    return found
+
+
+def web_answer_names():
+    """The web blocker's own names. Small enough to answer from the firewall."""
+    names = []
+    seen = set()
+    opened = set()
+    try:
+        from core.web_filter import _get_blocked_domains, open_domains
+        opened = open_domains()
+        for item in _get_blocked_domains():
+            item = str(item or "").strip().lower().rstrip(".")
+            if item and item not in seen:
+                seen.add(item)
+                names.append(item)
+    except Exception:
+        opened = set()
+    try:
+        from db import database
+        for rule in database.get_proxy_rules():
+            if not rule.get("enabled") or (rule.get("action") or "").upper() != "BLOCK":
+                continue
+            item = str(rule.get("pattern") or "").strip().lower().lstrip(".").rstrip(".")
+            if item and " " not in item and "/" not in item and "." in item and item not in seen:
+                seen.add(item)
+                names.append(item)
+    except Exception:
+        pass
+    return [item for item in names if not domain_left_open(item, opened)]
+
+
+def apply_certificate_nat(lan_iface, addresses, guest_nets, port=8443):
+    """Redirect HTTPS that DNS sent to the firewall. Guest DNS keeps the real address."""
+    if not IS_LINUX or not is_root():
+        return False
+    _drop_comment_rules("nat", "fguard_tls_cert")
+    _drop_comment_rules("nat", "fguard_tls_guest_dns")
+    for rule in reversed(own_redirect_rules(lan_iface, addresses, port)):
+        run(["iptables", "-t", "nat", "-I", "PREROUTING", "1"] + rule)
+    for rule in reversed(guest_dns_rules(guest_nets)):
+        run(["iptables", "-t", "nat", "-I", "PREROUTING", "1"] + rule)
+    return True
+
+
 def apply_categories(domains):
     if not IS_LINUX or not is_root():
         return False, "Category DNS requires Linux root"
     os.makedirs(os.path.dirname(CATEGORY_DNS), exist_ok=True)
-    with open(CATEGORY_DNS, "w", encoding="utf-8") as handle:
-        handle.write(dnsmasq_lines(domains))
     try:
         os.makedirs(RULES_DIR, exist_ok=True)
         with open(CATEGORY_DOMAINS, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(domains) + "\n")
+            handle.write("\n".join(domains) + ("\n" if domains else ""))
     except OSError:
         pass
+    if tls_certificate_blocks():
+        _clear_category_dns()
+        use_certificate_for_blocks()
+    else:
+        with open(CATEGORY_DNS, "w", encoding="utf-8") as handle:
+            handle.write(dnsmasq_lines(domains))
+        write_block_names([])
+        try:
+            if os.path.isfile(CERT_DNS):
+                os.remove(CERT_DNS)
+        except OSError:
+            pass
     ok, _, err = run(["systemctl", "restart", "dnsmasq"], timeout=20)
     if not ok:
         return False, err or "dnsmasq did not restart"
     return True, "%d domains installed" % len(domains)
+
+
+def use_certificate_for_blocks():
+    """Let inspected names resolve, and remember which names the web filter cut."""
+    if not IS_LINUX or not is_root():
+        return False
+    from db import database
+    names = collect_block_names()
+    write_block_names(names)
+    lan = database.get_setting("lan_interface", "") or ""
+    try:
+        os.makedirs(os.path.dirname(OUR_ADDRESSES), exist_ok=True)
+        with open(OUR_ADDRESSES, "w", encoding="utf-8") as handle:
+            handle.write("# Public HTTPS is inspected on the path. Names are not sent here.\n")
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(CERT_DNS), exist_ok=True)
+    with open(CERT_DNS, "w", encoding="utf-8") as handle:
+        handle.write("# Inspected names resolve normally. The firewall replaces the certificate on the way.\n")
+    _clear_category_dns()
+    try:
+        from core.web_filter import DNSMASQ_FILTER, _write_hosts_filter
+        os.makedirs(os.path.dirname(DNSMASQ_FILTER), exist_ok=True)
+        with open(DNSMASQ_FILTER, "w", encoding="utf-8") as handle:
+            handle.write("# FGUARD web filter. Blocked HTTPS shows the firewall certificate.\n")
+        # /etc/hosts overrides dnsmasq. A 0.0.0.0 line there never starts TLS.
+        _write_hosts_filter([])
+    except Exception:
+        pass
+    try:
+        vlans = database.get_vlans()
+    except Exception:
+        vlans = []
+    apply_certificate_nat(lan, [], guest_networks(vlans))
+    run(["systemctl", "restart", "dnsmasq"], timeout=60)
+    return True
+
+
+def restore_dns_blocks():
+    """Put the DNS blocks back when HTTPS inspection is turned off."""
+    if not IS_LINUX or not is_root():
+        return False
+    domains = []
+    if os.path.isfile(CATEGORY_DOMAINS):
+        try:
+            with open(CATEGORY_DOMAINS, encoding="utf-8", errors="ignore") as handle:
+                domains = [line.strip() for line in handle if line.strip()]
+        except OSError:
+            domains = []
+    os.makedirs(os.path.dirname(CATEGORY_DNS), exist_ok=True)
+    with open(CATEGORY_DNS, "w", encoding="utf-8") as handle:
+        handle.write(dnsmasq_lines(domains))
+    write_block_names([])
+    try:
+        if os.path.isfile(CERT_DNS):
+            os.remove(CERT_DNS)
+    except OSError:
+        pass
+    try:
+        with open(OUR_ADDRESSES, "w", encoding="utf-8") as handle:
+            handle.write("")
+    except OSError:
+        pass
+    _drop_comment_rules("nat", "fguard_tls_cert")
+    _drop_comment_rules("nat", "fguard_tls_guest_dns")
+    try:
+        from core.web_filter import _get_blocked_domains, _write_dnsmasq_filter, _write_hosts_filter
+        blocked = _get_blocked_domains()
+        _write_dnsmasq_filter(blocked)
+        _write_hosts_filter(blocked)
+    except Exception:
+        pass
+    run(["systemctl", "restart", "dnsmasq"], timeout=20)
+    return True
 
 
 def remove_categories():
@@ -759,6 +1292,116 @@ def _eve_loop():
         except Exception:
             pass
         time.sleep(2)
+
+
+def _drop_ip6_comment(comment, table="filter", limit=64):
+    for _ in range(limit):
+        command = ["ip6tables"]
+        if table != "filter":
+            command += ["-t", table]
+        ok, out, _ = run(command + ["-S"])
+        if not ok:
+            return
+        line = ""
+        for item in (out or "").splitlines():
+            if comment in item and item.startswith("-A "):
+                line = item
+                break
+        if not line:
+            return
+        parts = line.split()
+        delete = ["ip6tables"]
+        if table != "filter":
+            delete += ["-t", table]
+        run(delete + ["-D", parts[1]] + parts[2:])
+
+
+def apply_tls_guest(lan_iface, networks):
+    """Guest sources keep the real certificate and are not forced off HTTP/3."""
+    if not IS_LINUX or not is_root():
+        return False, "HTTPS inspection requires Linux root"
+    _drop_comment_rules("nat", "fguard_tls_guest")
+    _drop_comment_rules("filter", "fguard_tls_guest")
+    _drop_comment_rules("raw", "fguard_tls_guest")
+    rules = guest_bypass_rules(lan_iface, networks)
+    for rule in reversed(rules):
+        proto = rule[rule.index("-p") + 1]
+        if proto == "tcp":
+            run(["iptables", "-t", "nat", "-I", "PREROUTING", "1"] + rule)
+        else:
+            run(["iptables", "-I", "FORWARD", "1"] + rule[:-1] + ["ACCEPT"])
+        run(["iptables", "-t", "raw", "-I", "PREROUTING", "1"] + rule)
+    return True, "Guest networks keep their own certificate"
+
+
+def apply_tls_nft(guest_nets, exclude):
+    """Install the same catch with nft when the command exists. Missing nft is not a failure."""
+    if not IS_LINUX or not is_root():
+        return False, "HTTPS inspection requires Linux root"
+    path = "/etc/fguard/tls-nft.nft"
+    try:
+        os.makedirs("/etc/fguard", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(tls_nft_script(guest_nets, exclude))
+    except OSError as exc:
+        return False, str(exc)
+    run(["nft", "delete", "table", "inet", "fguard_tls"])
+    ok, _, err = run(["nft", "-f", path], timeout=20)
+    return ok, err or ""
+
+
+def apply_tls_raw(lan_iface):
+    """Drop HTTP/3 and IPv6 web before conntrack can keep an old bypass alive."""
+    if not IS_LINUX or not is_root():
+        return False, "HTTPS inspection requires Linux root"
+    _drop_comment_rules("raw", "fguard_tls_raw")
+    _drop_ip6_comment("fguard_tls_raw", table="raw")
+    rules_v4, rules_v6 = tls_raw_rules(lan_iface)
+    extra_v4, extra_v6 = tls_global_raw_rules()
+    for rule in reversed(rules_v4 + extra_v4):
+        run(["iptables", "-t", "raw", "-I", "PREROUTING", "1"] + rule)
+    ipv6_dropped = False
+    for rule in reversed(rules_v6 + extra_v6):
+        ok, _, _ = run(["ip6tables", "-t", "raw", "-I", "PREROUTING", "1"] + rule)
+        if ok and rule[-1] == "DROP":
+            ipv6_dropped = True
+    if not ipv6_dropped:
+        _hold_ipv6_web()
+    return True, "HTTP/3 cannot skip inspection"
+
+
+def _hold_ipv6_web():
+    """Last resort when ip6tables cannot drop IPv6 web. Clients then use inspected IPv4."""
+    ok, out, _ = run(["sysctl", "-n", "net.ipv6.conf.all.forwarding"])
+    if ok and (out or "").strip() == "1":
+        try:
+            os.makedirs("/etc/fguard", exist_ok=True)
+            with open("/etc/fguard/ipv6-forwarding-was-on", "w", encoding="ascii") as handle:
+                handle.write("1\n")
+        except OSError:
+            pass
+    run(["sysctl", "-w", "net.ipv6.conf.all.forwarding=0"])
+
+
+def _release_ipv6_web():
+    path = "/etc/fguard/ipv6-forwarding-was-on"
+    if not os.path.isfile(path):
+        return
+    run(["sysctl", "-w", "net.ipv6.conf.all.forwarding=1"])
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def apply_tls_ipv6(lan_iface):
+    """Force this LAN's IPv6 web traffic onto the IPv4 inspection path."""
+    if not IS_LINUX or not is_root():
+        return False, "HTTPS inspection requires Linux root"
+    _drop_ip6_comment("fguard_tls_ipv6")
+    for rule in reversed(tls_ipv6_rules(lan_iface)):
+        run(["ip6tables", "-I", "FORWARD", "1"] + rule)
+    return True, "IPv6 web traffic on this LAN uses IPv4"
 
 
 def _drop_comment_rules(table, comment, limit=128):
@@ -817,9 +1460,14 @@ def enable_tls(confirmed, lan_iface):
     plan = tls_plan(True, confirmed)
     if not IS_LINUX or not is_root():
         return False, "HTTPS inspection requires Linux root"
-    if not lan_iface:
-        return False, "Set the LAN interface first"
     from db import database
+    try:
+        vlans = database.get_vlans()
+    except Exception:
+        vlans = []
+    ifaces = inspection_ifaces(lan_iface, vlans)
+    if not ifaces:
+        return False, "Set the LAN interface first"
     if database.get_setting("traffic_av_decrypt_enabled", "0") == "1":
         os.makedirs(TLS_CONTENT, exist_ok=True)
         plan["content_log"] = TLS_CONTENT
@@ -828,22 +1476,35 @@ def enable_tls(confirmed, lan_iface):
     if not ok:
         return False, err
     _drop_comment_rules("nat", "fguard_tls_bypass")
-    redirect = [
-        "-i", lan_iface, "-p", "tcp", "--dport", "443",
-        "-m", "comment", "--comment", "fguard_tls_inspect",
-        "-j", "REDIRECT", "--to-ports", str(plan["listen_port"]),
-    ]
-    check, _, _ = run(["iptables", "-t", "nat", "-C", "PREROUTING"] + redirect)
-    if not check:
+    _drop_comment_rules("nat", "fguard_tls_inspect")
+    for iface in ifaces:
+        redirect = [
+            "-i", iface, "-p", "tcp", "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_inspect",
+            "-j", "REDIRECT", "--to-ports", str(plan["listen_port"]),
+        ]
         run(["iptables", "-t", "nat", "-A", "PREROUTING"] + redirect)
+    for rule in tls_source_redirect_rules(plan["listen_port"]):
+        run(["iptables", "-t", "nat", "-A", "PREROUTING"] + rule)
+    run([
+        "iptables", "-I", "INPUT", "1", "-p", "tcp", "--dport", str(plan["listen_port"]),
+        "-m", "comment", "--comment", "fguard_tls_inspect", "-j", "ACCEPT",
+    ])
     from core.commercial import quic_rules
-    for rule in quic_rules([lan_iface]):
+    for rule in quic_rules(ifaces):
         check, _, _ = run(["iptables", "-C", "FORWARD"] + rule)
         if not check:
             run(["iptables", "-I", "FORWARD", "1"] + rule)
     saved = database.get_setting("tls_inspect_exclude", "") or ""
-    apply_tls_exclusions(lan_iface, parse_tls_exclusions(saved))
-    apply_tls_private(lan_iface)
+    excluded = parse_tls_exclusions(saved)
+    guests = guest_networks(vlans)
+    apply_tls_exclusions(ifaces, excluded)
+    apply_tls_private(ifaces)
+    apply_tls_ipv6(ifaces)
+    apply_tls_raw(ifaces)
+    apply_tls_nft(guests, excluded)
+    apply_tls_guest(ifaces, guests)
+    use_certificate_for_blocks()
     command, root = inspection_command(plan)
     unit = (
         "[Unit]\nDescription=FGUARD HTTPS inspection\n\n"
@@ -864,10 +1525,20 @@ def disable_tls():
     if IS_LINUX and is_root():
         for comment in ("fguard_tls_bypass", "fguard_tls_inspect", "fguard_tls_exclude", "fguard_tls_private"):
             _drop_comment_rules("nat", comment)
+        _drop_comment_rules("filter", "fguard_tls_inspect")
         _drop_comment_rules("filter", "fguard_quic")
+        _release_ipv6_web()
         _drop_comment_rules("filter", "fguard_tls_exclude")
         _drop_comment_rules("filter", "fguard_quic_private")
+        _drop_ip6_comment("fguard_tls_ipv6")
+        _drop_comment_rules("raw", "fguard_tls_raw")
+        _drop_ip6_comment("fguard_tls_raw", table="raw")
+        run(["nft", "delete", "table", "inet", "fguard_tls"])
+        _drop_comment_rules("nat", "fguard_tls_guest")
+        _drop_comment_rules("filter", "fguard_tls_guest")
+        _drop_comment_rules("raw", "fguard_tls_guest")
         run(["systemctl", "disable", "--now", "fguard-tls"])
+        restore_dns_blocks()
     return True, "HTTPS inspection stopped"
 
 
@@ -923,6 +1594,23 @@ def download_signatures():
     return install_signatures(blob)
 
 
+def _web_blocker_view():
+    """Which category feeds are on, and which names the web blocker left open."""
+    enabled = {}
+    opened = set()
+    try:
+        from db import database
+        enabled = {row["name"]: bool(row["enabled"]) for row in database.get_web_categories()}
+    except Exception:
+        enabled = {}
+    try:
+        from core.web_filter import open_domains
+        opened = open_domains()
+    except Exception:
+        opened = set()
+    return enabled, opened
+
+
 def update_category_feeds():
     domains = []
     errors = []
@@ -930,10 +1618,13 @@ def update_category_feeds():
     from core.parity import feed_cap, lists_extended
     extended = lists_extended()
     cap = feed_cap(extended)
+    enabled, opened = _web_blocker_view()
     for name, url in CATEGORY_FEEDS.items():
+        if not feed_kept(name, enabled):
+            continue
         try:
             for domain in parse_domain_list(fetch_feed(url), limit=cap):
-                if not category_domain_safe(domain) or domain in seen:
+                if not category_domain_safe(domain) or domain in seen or domain_left_open(domain, opened):
                     continue
                 seen.add(domain)
                 domains.append(domain)
@@ -944,6 +1635,18 @@ def update_category_feeds():
         if extended and len(domains) >= cap:
             break
     return domains, errors
+
+
+def refresh_web_blocker_policy():
+    """Rebuild the category list after the web blocker changes. Empty means the chosen categories are off."""
+    from db import database
+    if database.get_setting("traffic_categories_enabled", "0") != "1":
+        return False
+    domains, errors = update_category_feeds()
+    if not domains and errors:
+        return False
+    ok, _msg = apply_categories(domains)
+    return bool(ok)
 
 
 IPSET_FILE = "/etc/fguard/block-ips.ipset"
@@ -1141,14 +1844,19 @@ def filter_saved_categories():
         return False
     domains = []
     seen = set()
+    had = False
+    _enabled, opened = _web_blocker_view()
     with open(CATEGORY_DOMAINS, encoding="utf-8", errors="ignore") as handle:
         for line in handle:
             domain = line.strip()
-            if not category_domain_safe(domain) or domain in seen:
+            if not domain:
+                continue
+            had = True
+            if not category_domain_safe(domain) or domain in seen or domain_left_open(domain, opened):
                 continue
             seen.add(domain)
             domains.append(domain)
-    if not domains:
+    if not had:
         return False
     ok, _msg = apply_categories(domains)
     return bool(ok)
@@ -1170,7 +1878,7 @@ def restore():
         ok, _msg = apply_ips(True, [], ifaces, wan, lans)
         done.append("ips" if ok else "ips-failed")
     if plan["tls"]:
-        lan = (database.get_setting("lan_interface", "") or "").split(",")[0].strip()
+        lan = database.get_setting("lan_interface", "") or ""
         try:
             ok, _msg = enable_tls(True, lan)
         except ValueError:
@@ -1181,7 +1889,7 @@ def restore():
         done.append("ipset" if ok else "ipset-failed")
     if relax_installed_signatures():
         done.append("signatures")
-    if filter_saved_categories():
+    if refresh_web_blocker_policy() or filter_saved_categories():
         done.append("categories")
     if not done:
         return False, "Traffic inspection is off"

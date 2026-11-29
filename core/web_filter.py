@@ -64,19 +64,64 @@ BUILTIN_CATEGORIES = {
 }
 
 
+def _normalize_domain(pattern):
+    pattern = re.sub(r"^https?://", "", str(pattern or "").strip().lower()).split("/")[0]
+    if pattern.startswith("*."):
+        pattern = pattern[2:]
+    return pattern.strip(".")
+
+
+def domains_overlap(left, right):
+    """True when blocking one name would also catch the other."""
+    left = _normalize_domain(left)
+    right = _normalize_domain(right)
+    if not left or not right:
+        return False
+    return left == right or left.endswith("." + right) or right.endswith("." + left)
+
+
+def without_allows(blocked, allowed):
+    """Drop block entries that would also catch a name left open."""
+    allowed = [item for item in (allowed or []) if _normalize_domain(item)]
+    return [item for item in blocked if not any(domains_overlap(item, allow) for allow in allowed)]
+
+
+def open_domains():
+    """Names the web blocker left open: a category turned off, or an ALLOW filter."""
+    categories = {c["name"]: c["enabled"] for c in database.get_web_categories()}
+    opened = set()
+    for cat, domains in BUILTIN_CATEGORIES.items():
+        if not categories.get(cat, 1):
+            opened.update(_normalize_domain(domain) for domain in domains)
+    for row in database.get_web_filters():
+        if row["enabled"] and row["action"] == "ALLOW":
+            name = _normalize_domain(row["pattern"])
+            if name:
+                opened.add(name)
+    opened.discard("")
+    return opened
+
+
 def _get_blocked_domains():
-    """Collect all enabled blocked domains from categories + custom filters."""
+    """Collect enabled blocks, then take off anything the web blocker left open."""
     blocked = set()
     categories = {c["name"]: c["enabled"] for c in database.get_web_categories()}
     for cat, domains in BUILTIN_CATEGORIES.items():
         if categories.get(cat, 1):
-            blocked.update(domains)
-    for f in database.get_web_filters():
-        if f["enabled"] and f["action"] == "BLOCK":
-            pattern = re.sub(r"^https?://", "", f["pattern"].strip().lower()).split("/")[0]
-            if pattern:
-                blocked.add(pattern)
-    return blocked
+            blocked.update(_normalize_domain(domain) for domain in domains)
+    allows = []
+    for row in database.get_web_filters():
+        if not row["enabled"]:
+            continue
+        name = _normalize_domain(row["pattern"])
+        if not name:
+            continue
+        if row["action"] == "BLOCK":
+            blocked.add(name)
+        elif row["action"] == "ALLOW":
+            allows.append(name)
+    blocked.discard("")
+    return set(without_allows(blocked, allows))
 
 
 # ── dnsmasq filter (Linux primary method) ────────────────────────────────────
@@ -140,6 +185,15 @@ def _strip_fguard_block(content):
     return "".join(result)
 
 
+def hosts_block_lines(domains):
+    """Dead addresses for the hosts file. Empty while the certificate must be shown."""
+    lines = []
+    for domain in sorted(domains or []):
+        lines.append("0.0.0.0 %s" % domain)
+        lines.append("0.0.0.0 www.%s" % domain)
+    return lines
+
+
 def _write_hosts_filter(domains):
     current = _read_hosts()
     if current is None:
@@ -147,11 +201,10 @@ def _write_hosts_filter(domains):
     clean = _strip_fguard_block(current)
     if not clean.endswith("\n"):
         clean += "\n"
-    block_lines = [f"\n{MARKER_BEGIN}\n"]
-    for domain in sorted(domains):
-        block_lines.append(f"0.0.0.0 {domain}\n")
-        block_lines.append(f"0.0.0.0 www.{domain}\n")
-    block_lines.append(f"{MARKER_END}\n")
+    block_lines = ["\n%s\n" % MARKER_BEGIN]
+    for line in hosts_block_lines(domains):
+        block_lines.append(line + "\n")
+    block_lines.append("%s\n" % MARKER_END)
     return _write_hosts(clean + "".join(block_lines))
 
 
@@ -297,17 +350,39 @@ def apply_filters():
     domains = _get_blocked_domains()
 
     if IS_LINUX:
-        ok, msg = _write_dnsmasq_filter(domains)
-        _write_hosts_filter(domains)
+        show_certificate = False
+        try:
+            from core.traffic_security import tls_certificate_blocks, use_certificate_for_blocks
+            show_certificate = tls_certificate_blocks()
+        except Exception:
+            show_certificate = False
+        if show_certificate:
+            ok, msg = _write_dnsmasq_filter([])
+            _write_hosts_filter([])
+            use_certificate_for_blocks()
+        else:
+            ok, msg = _write_dnsmasq_filter(domains)
+            _write_hosts_filter(domains)
         run(["systemctl", "restart", "dnsmasq"])
         _apply_dns_redirect()
         database.add_log("INFO", details=f"Web filter applied: {len(domains)} domains blocked via dnsmasq + DoH/QUIC blocked")
+        _sync_inspection_policy()
         return ok, msg
 
     ok, msg = _write_hosts_filter(domains)
     if ok:
         database.add_log("INFO", details=f"Web filter applied: {len(domains)} domains blocked via hosts file")
+    _sync_inspection_policy()
     return ok, msg
+
+
+def _sync_inspection_policy():
+    """Category feeds follow the web blocker. HTTPS inspection still shows its certificate."""
+    try:
+        from core import traffic_security
+        traffic_security.refresh_web_blocker_policy()
+    except Exception:
+        pass
 
 
 def remove_filters():
@@ -364,6 +439,18 @@ def get_hosts_status():
 def apply_proxy_dns():
     """Block proxy-rule domains in dnsmasq. No rules and no file: do not restart DNS."""
     path = "/etc/dnsmasq.d/fguard-proxy.conf"
+    try:
+        from core.traffic_security import tls_certificate_blocks, use_certificate_for_blocks
+        if tls_certificate_blocks():
+            if os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            use_certificate_for_blocks()
+            return True, "Blocked HTTPS shows the firewall certificate"
+    except Exception:
+        pass
     domains = []
     for rule in database.get_proxy_rules():
         if not rule.get("enabled") or (rule.get("action") or "").upper() != "BLOCK":
