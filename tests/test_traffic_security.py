@@ -177,6 +177,9 @@ def test_fortigate_policy_inspects_only_public_names():
     assert should_inspect("1.1.1.1", "www.bwin.com", blocked={"bwin.com"})
     assert name_blocked("www.bwin.com", {"bwin.com"})
     assert should_inspect("1.1.1.1", "") is False
+    from core.web_filter import hosts_block_lines
+    assert hosts_block_lines([]) == []
+    assert "0.0.0.0 blocked.example" in hosts_block_lines(["blocked.example"])
     assert certificate_name("www.wikipedia.org") == "www.wikipedia.org"
     assert certificate_name("") == "inspect.invalid"
 

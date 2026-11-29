@@ -1,9 +1,9 @@
 {
-  "version": "1.0.54",
+  "version": "1.0.55",
   "date": "2026-11-29",
   "product": "FGUARD",
   "changelog": [
-    "A site blocked by Web Filter or URL categories shows the firewall certificate, so the browser says it is not trusted. Sites left open, and the guest network, keep the real certificate.",
+    "A blocked site is no longer sent to a dead address, so the browser can show the firewall certificate. Sites left open, and the guest network, keep the real certificate.",
     "Microsoft, Apple, Google, the banks, private networks, mail, printers, RDP, and site-to-site keep their own connection.",
     "The inspection certificate is a real CA. A camera and the phone that opens its app can be excluded by address.",
     "URL categories no longer include the ad list, and they cannot blackhole Windows or Google names. Signature rules stay on alert unless drop is chosen."

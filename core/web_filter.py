@@ -185,6 +185,15 @@ def _strip_fguard_block(content):
     return "".join(result)
 
 
+def hosts_block_lines(domains):
+    """Dead addresses for the hosts file. Empty while the certificate must be shown."""
+    lines = []
+    for domain in sorted(domains or []):
+        lines.append("0.0.0.0 %s" % domain)
+        lines.append("0.0.0.0 www.%s" % domain)
+    return lines
+
+
 def _write_hosts_filter(domains):
     current = _read_hosts()
     if current is None:
@@ -192,11 +201,10 @@ def _write_hosts_filter(domains):
     clean = _strip_fguard_block(current)
     if not clean.endswith("\n"):
         clean += "\n"
-    block_lines = [f"\n{MARKER_BEGIN}\n"]
-    for domain in sorted(domains):
-        block_lines.append(f"0.0.0.0 {domain}\n")
-        block_lines.append(f"0.0.0.0 www.{domain}\n")
-    block_lines.append(f"{MARKER_END}\n")
+    block_lines = ["\n%s\n" % MARKER_BEGIN]
+    for line in hosts_block_lines(domains):
+        block_lines.append(line + "\n")
+    block_lines.append("%s\n" % MARKER_END)
     return _write_hosts(clean + "".join(block_lines))
 
 
@@ -350,10 +358,11 @@ def apply_filters():
             show_certificate = False
         if show_certificate:
             ok, msg = _write_dnsmasq_filter([])
+            _write_hosts_filter([])
             use_certificate_for_blocks()
         else:
             ok, msg = _write_dnsmasq_filter(domains)
-        _write_hosts_filter(domains)
+            _write_hosts_filter(domains)
         run(["systemctl", "restart", "dnsmasq"])
         _apply_dns_redirect()
         database.add_log("INFO", details=f"Web filter applied: {len(domains)} domains blocked via dnsmasq + DoH/QUIC blocked")
@@ -430,6 +439,18 @@ def get_hosts_status():
 def apply_proxy_dns():
     """Block proxy-rule domains in dnsmasq. No rules and no file: do not restart DNS."""
     path = "/etc/dnsmasq.d/fguard-proxy.conf"
+    try:
+        from core.traffic_security import tls_certificate_blocks, use_certificate_for_blocks
+        if tls_certificate_blocks():
+            if os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            use_certificate_for_blocks()
+            return True, "Blocked HTTPS shows the firewall certificate"
+    except Exception:
+        pass
     domains = []
     for rule in database.get_proxy_rules():
         if not rule.get("enabled") or (rule.get("action") or "").upper() != "BLOCK":

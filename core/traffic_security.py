@@ -896,6 +896,17 @@ def collect_block_names(extra=None):
                 names.append(item)
     except Exception:
         opened = set()
+    try:
+        from db import database
+        for rule in database.get_proxy_rules():
+            if not rule.get("enabled") or (rule.get("action") or "").upper() != "BLOCK":
+                continue
+            item = str(rule.get("pattern") or "").strip().lower().lstrip(".").rstrip(".")
+            if item and " " not in item and "/" not in item and "." in item and item not in seen:
+                seen.add(item)
+                names.append(item)
+    except Exception:
+        pass
     return [item for item in names if not domain_left_open(item, opened)]
 
 
@@ -936,10 +947,13 @@ def use_certificate_for_blocks():
     write_block_names(names)
     _clear_category_dns()
     try:
-        from core.web_filter import DNSMASQ_FILTER
+        from core.web_filter import DNSMASQ_FILTER, _write_hosts_filter
         os.makedirs(os.path.dirname(DNSMASQ_FILTER), exist_ok=True)
         with open(DNSMASQ_FILTER, "w", encoding="utf-8") as handle:
             handle.write("# FGUARD web filter. Blocked HTTPS shows the firewall certificate.\n")
+        # /etc/hosts overrides dnsmasq and was still answering 0.0.0.0,
+        # so the browser never started TLS and never saw the certificate.
+        _write_hosts_filter([])
     except Exception:
         pass
     run(["systemctl", "restart", "dnsmasq"], timeout=20)
@@ -962,8 +976,10 @@ def restore_dns_blocks():
         handle.write(dnsmasq_lines(domains))
     write_block_names([])
     try:
-        from core.web_filter import DNSMASQ_FILTER, _get_blocked_domains, _write_dnsmasq_filter
-        _write_dnsmasq_filter(_get_blocked_domains())
+        from core.web_filter import _get_blocked_domains, _write_dnsmasq_filter, _write_hosts_filter
+        blocked = _get_blocked_domains()
+        _write_dnsmasq_filter(blocked)
+        _write_hosts_filter(blocked)
     except Exception:
         pass
     run(["systemctl", "restart", "dnsmasq"], timeout=20)
