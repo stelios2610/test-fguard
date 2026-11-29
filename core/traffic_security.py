@@ -37,7 +37,6 @@ CATEGORY_FEEDS = {
     "Phishing": "https://raw.githubusercontent.com/blocklistproject/Lists/master/phishing.txt",
     "Adult": "https://raw.githubusercontent.com/blocklistproject/Lists/master/porn.txt",
     "Gambling": "https://raw.githubusercontent.com/blocklistproject/Lists/master/gambling.txt",
-    "Ads & Tracking": "https://raw.githubusercontent.com/blocklistproject/Lists/master/ads.txt",
 }
 
 TLS_BYPASS = (
@@ -63,6 +62,36 @@ TLS_BYPASS = (
     "ubuntu.com",
     "mozilla.org",
 )
+
+# Site-to-site and carrier NAT stay on the real path. Inspection and the
+# signature queue must not sit in front of them.
+PRIVATE_NETS = (
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",
+)
+
+# Category feeds match a name and every name under it. These must never be
+# blackholed, or Windows and normal browsing look like a dead line.
+DNS_KEEP = TLS_BYPASS + (
+    "windows.com",
+    "office365.com",
+    "msftconnecttest.com",
+    "cloudflare.com",
+)
+
+INSPECTION_CA_CONFIG = """[req]
+distinguished_name=req_dn
+x509_extensions=v3_ca
+prompt=no
+[req_dn]
+CN=FGUARD TLS Inspect
+[v3_ca]
+basicConstraints=critical,CA:TRUE
+keyUsage=critical,keyCertSign,cRLSign
+subjectKeyIdentifier=hash
+"""
 
 _DOMAIN = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$")
 _reader_started = False
@@ -359,6 +388,90 @@ def tls_exclude_rules(lan_iface, addresses):
     return nat_rules, filter_rules
 
 
+def category_domain_safe(domain):
+    """False when a feed entry would blackhole a name the network needs."""
+    name = str(domain or "").strip().lower().rstrip(".")
+    if not name:
+        return False
+    for protected in DNS_KEEP:
+        if name == protected or protected.endswith("." + name):
+            return False
+    return True
+
+
+def tls_private_rules(lan_iface):
+    """Leave HTTPS to other private networks on the real certificate."""
+    lan = (lan_iface or "").strip()
+    nat_rules = []
+    filter_rules = []
+    if not lan:
+        return nat_rules, filter_rules
+    for net in PRIVATE_NETS:
+        nat_rules.append([
+            "-i", lan, "-p", "tcp", "-d", net, "--dport", "443",
+            "-m", "comment", "--comment", "fguard_tls_private", "-j", "RETURN",
+        ])
+        filter_rules.append([
+            "-i", lan, "-p", "udp", "-d", net, "--dport", "443",
+            "-m", "comment", "--comment", "fguard_quic_private", "-j", "ACCEPT",
+        ])
+    return nat_rules, filter_rules
+
+
+def ips_passthrough_rules():
+    """Inside FGUARD_IPS these return to FORWARD. RDP and tunnels stay clear."""
+    rules = []
+    for net in PRIVATE_NETS:
+        rules.append(["-d", net, "-j", "RETURN"])
+    for iface in ("tun+", "wg+", "ipsec+", "vti+"):
+        rules.append(["-o", iface, "-j", "RETURN"])
+    for proto in ("tcp", "udp"):
+        rules.append(["-p", proto, "--dport", "3389", "-j", "RETURN"])
+    return rules
+
+
+def ips_jump_rules(lan_ifaces, wan_iface):
+    """Send LAN to WAN into the IPS chain. The chain skips private networks."""
+    rules = []
+    wan = (wan_iface or "").strip()
+    for lan in lan_ifaces or []:
+        lan = (lan or "").strip()
+        if not lan or lan == wan:
+            continue
+        base = ["-i", lan]
+        if wan:
+            base += ["-o", wan]
+        rules.append(base + [
+            "-m", "comment", "--comment", "fguard_traffic_ips", "-j", "FGUARD_IPS",
+        ])
+    return rules
+
+
+def ensure_inspection_ca(key_path, cert_path):
+    """Create a CA clients can actually trust. A plain certificate cannot sign sites."""
+    if os.path.isfile(cert_path) and os.path.isfile(key_path):
+        ok, out, _ = run(["openssl", "x509", "-in", cert_path, "-noout", "-text"], timeout=15)
+        if ok and "CA:TRUE" in (out or ""):
+            return True, ""
+    os.makedirs(os.path.dirname(cert_path), exist_ok=True)
+    config = cert_path + ".cnf"
+    with open(config, "w", encoding="utf-8") as handle:
+        handle.write(INSPECTION_CA_CONFIG)
+    ok, _, err = run([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", key_path, "-out", cert_path,
+        "-days", "3650", "-config", config, "-extensions", "v3_ca",
+    ], timeout=30)
+    try:
+        os.remove(config)
+    except OSError:
+        pass
+    if not ok:
+        return False, err or "could not create the inspection CA"
+    os.chmod(key_path, 0o600)
+    return True, ""
+
+
 def sslsplit_command(plan):
     command = [
         "sslsplit", "-D",
@@ -425,6 +538,25 @@ def _drop_nfqueue_rules():
             break
 
 
+def _drop_ips_chain():
+    _drop_nfqueue_rules()
+    run(["iptables", "-F", "FGUARD_IPS"])
+    run(["iptables", "-X", "FGUARD_IPS"])
+
+
+def _install_ips_chain(lan_ifaces, wan_iface):
+    run(["iptables", "-N", "FGUARD_IPS"])
+    run(["iptables", "-F", "FGUARD_IPS"])
+    for rule in ips_passthrough_rules():
+        run(["iptables", "-A", "FGUARD_IPS"] + rule)
+    run([
+        "iptables", "-A", "FGUARD_IPS",
+        "-j", "NFQUEUE", "--queue-num", str(QUEUE_NUM), "--queue-bypass",
+    ])
+    for rule in ips_jump_rules(lan_ifaces, wan_iface):
+        run(["iptables", "-I", "FORWARD", "1"] + rule)
+
+
 def package_install_argv(packages):
     """apt-get command that downloads a missing program. Names stay package names."""
     if isinstance(packages, str):
@@ -476,7 +608,7 @@ def apply_ips(enabled, cidrs, interfaces, wan_iface, lan_ifaces):
     if not IS_LINUX or not is_root():
         return False, "Traffic IPS requires Linux root"
     if not enabled:
-        _drop_nfqueue_rules()
+        _drop_ips_chain()
         run(["systemctl", "stop", "fguard-suricata"])
         return True, "Traffic IPS stopped"
     ok, err = ensure_package("suricata", "suricata")
@@ -510,14 +642,11 @@ def apply_ips(enabled, cidrs, interfaces, wan_iface, lan_ifaces):
     if not ok:
         return False, err or "suricata did not start"
     from core.parity import custom_ifaces, custom_scope_enabled
+    _drop_ips_chain()
     if custom_scope_enabled():
-        queue_rules = nfqueue_rules(custom_ifaces(), "")
+        _install_ips_chain(custom_ifaces(), "")
     else:
-        queue_rules = nfqueue_rules(lan_ifaces, wan_iface)
-    for rule in queue_rules:
-        check, _, _ = run(["iptables", "-C", "FORWARD"] + rule)
-        if not check:
-            run(["iptables", "-I", "FORWARD", "1"] + rule)
+        _install_ips_chain(lan_ifaces, wan_iface)
     start_eve_reader()
     return True, "Traffic IPS started with fail-open"
 
@@ -616,6 +745,20 @@ def _drop_comment_rules(table, comment, limit=128):
             run(["iptables", "-t", table, "-D", chain] + args)
 
 
+def apply_tls_private(lan_iface):
+    """Skip inspection for private destinations. Called while inspection is on."""
+    if not IS_LINUX or not is_root():
+        return False, "HTTPS inspection requires Linux root"
+    _drop_comment_rules("nat", "fguard_tls_private")
+    _drop_comment_rules("filter", "fguard_quic_private")
+    nat_rules, filter_rules = tls_private_rules(lan_iface)
+    for rule in nat_rules:
+        run(["iptables", "-t", "nat", "-I", "PREROUTING", "1"] + rule)
+    for rule in filter_rules:
+        run(["iptables", "-I", "FORWARD", "1"] + rule)
+    return True, "Private networks stay on their own certificate"
+
+
 def apply_tls_exclusions(lan_iface, addresses):
     """Replace the device exceptions while HTTPS inspection is on."""
     if not IS_LINUX or not is_root():
@@ -656,15 +799,9 @@ def enable_tls(confirmed, lan_iface):
         os.makedirs(TLS_CONTENT, exist_ok=True)
         plan["content_log"] = TLS_CONTENT
     os.makedirs(TLS_DIR, exist_ok=True)
-    if not os.path.isfile(plan["ca_cert"]) or not os.path.isfile(plan["ca_key"]):
-        ok, _, err = run([
-            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", plan["ca_key"], "-out", plan["ca_cert"],
-            "-days", "3650", "-subj", "/CN=FGUARD TLS Inspect",
-        ], timeout=30)
-        if not ok:
-            return False, err or "could not create the inspection CA"
-        os.chmod(plan["ca_key"], 0o600)
+    ok, err = ensure_inspection_ca(plan["ca_key"], plan["ca_cert"])
+    if not ok:
+        return False, err
     for domain in plan["bypass"]:
         rule = [
             "-i", lan_iface, "-p", "tcp", "--dport", "443",
@@ -689,6 +826,7 @@ def enable_tls(confirmed, lan_iface):
             run(["iptables", "-I", "FORWARD", "1"] + rule)
     saved = database.get_setting("tls_inspect_exclude", "") or ""
     apply_tls_exclusions(lan_iface, parse_tls_exclusions(saved))
+    apply_tls_private(lan_iface)
     command = " ".join(sslsplit_command(plan))
     unit = (
         "[Unit]\nDescription=FGUARD HTTPS inspection\n\n"
@@ -707,10 +845,11 @@ def enable_tls(confirmed, lan_iface):
 
 def disable_tls():
     if IS_LINUX and is_root():
-        for comment in ("fguard_tls_bypass", "fguard_tls_inspect", "fguard_tls_exclude"):
+        for comment in ("fguard_tls_bypass", "fguard_tls_inspect", "fguard_tls_exclude", "fguard_tls_private"):
             _drop_comment_rules("nat", comment)
         _drop_comment_rules("filter", "fguard_quic")
         _drop_comment_rules("filter", "fguard_tls_exclude")
+        _drop_comment_rules("filter", "fguard_quic_private")
         run(["systemctl", "disable", "--now", "fguard-tls"])
     return True, "HTTPS inspection stopped"
 
@@ -735,14 +874,23 @@ def _scan_decrypted_files():
             )
 
 
+def signature_action():
+    """Alert unless an administrator explicitly chose drop."""
+    from core.parity import signature_mode_enabled
+    from db import database
+    chosen = (database.get_setting("traffic_sig_mode", "") or "").strip().lower()
+    if signature_mode_enabled() and chosen == "drop":
+        return "drop"
+    return "alert"
+
+
 def install_signatures(blob):
     from core.commercial import extract_rules_from_tar
-    from core.parity import rewrite_signatures, signature_mode_enabled
+    from core.parity import rewrite_signatures
+    from db import database
     text = extract_rules_from_tar(blob)
-    if signature_mode_enabled():
-        from db import database
-        disabled = [row["sid"] for row in database.list_signature_overrides() if row["mode"] == "disable"]
-        text = rewrite_signatures(text, database.get_setting("traffic_sig_mode", ""), disabled)
+    disabled = [row["sid"] for row in database.list_signature_overrides() if row["mode"] == "disable"]
+    text = rewrite_signatures(text, signature_action(), disabled)
     os.makedirs(RULES_DIR, exist_ok=True)
     with open(SIGNATURE_RULES, "w", encoding="utf-8") as handle:
         handle.write(text)
@@ -768,9 +916,10 @@ def update_category_feeds():
     for name, url in CATEGORY_FEEDS.items():
         try:
             for domain in parse_domain_list(fetch_feed(url), limit=cap):
-                if domain not in seen:
-                    seen.add(domain)
-                    domains.append(domain)
+                if not category_domain_safe(domain) or domain in seen:
+                    continue
+                seen.add(domain)
+                domains.append(domain)
                 if extended and len(domains) >= cap:
                     break
         except Exception as exc:
@@ -924,6 +1073,50 @@ def _optional_loop():
             pass
 
 
+def relax_installed_signatures():
+    """Turn installed drop rules into alerts unless drop was chosen on purpose."""
+    from core.parity import rewrite_signatures
+    from db import database
+    if signature_action() == "drop" or not os.path.isfile(SIGNATURE_RULES):
+        return False
+    with open(SIGNATURE_RULES, encoding="utf-8", errors="ignore") as handle:
+        text = handle.read()
+    try:
+        disabled = [row["sid"] for row in database.list_signature_overrides() if row["mode"] == "disable"]
+    except Exception:
+        disabled = []
+    rewritten = rewrite_signatures(text, "alert", disabled)
+    if rewritten == text:
+        return False
+    with open(SIGNATURE_RULES, "w", encoding="utf-8") as handle:
+        handle.write(rewritten)
+    if IS_LINUX and is_root():
+        run(["systemctl", "reload", "fguard-suricata"], timeout=20)
+    return True
+
+
+def filter_saved_categories():
+    """Rewrite the installed category file so protected names resolve again."""
+    from db import database
+    if database.get_setting("traffic_categories_enabled", "0") != "1":
+        return False
+    if not os.path.isfile(CATEGORY_DOMAINS):
+        return False
+    domains = []
+    seen = set()
+    with open(CATEGORY_DOMAINS, encoding="utf-8", errors="ignore") as handle:
+        for line in handle:
+            domain = line.strip()
+            if not category_domain_safe(domain) or domain in seen:
+                continue
+            seen.add(domain)
+            domains.append(domain)
+    if not domains:
+        return False
+    ok, _msg = apply_categories(domains)
+    return bool(ok)
+
+
 def restore():
     """After boot, bring back inspection that an administrator already turned on."""
     from db import database
@@ -949,7 +1142,11 @@ def restore():
     if plan["ipset"]:
         ok, _msg = restore_saved_ipset()
         done.append("ipset" if ok else "ipset-failed")
-    if not any(item in done for item in ("ips", "tls", "ipset")):
+    if relax_installed_signatures():
+        done.append("signatures")
+    if filter_saved_categories():
+        done.append("categories")
+    if not done:
         return False, "Traffic inspection is off"
     return True, " ".join(done)
 

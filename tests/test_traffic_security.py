@@ -17,6 +17,11 @@ from core.traffic_security import (
     parse_tls_exclusions,
     tls_exclude_rules,
     tls_plan,
+    tls_private_rules,
+    ips_passthrough_rules,
+    ips_jump_rules,
+    category_domain_safe,
+    INSPECTION_CA_CONFIG,
 )
 
 
@@ -103,6 +108,28 @@ def test_tls_exclusions_are_ipv4_sources():
     assert "udp" in filter_rules[0] and "--dport" in filter_rules[0]
     assert filter_rules[0][-1] == "ACCEPT"
     assert tls_exclude_rules("", ["192.168.0.40"]) == ([], [])
+
+
+def test_private_networks_and_rdp_stay_off_the_queue():
+    nat_rules, filter_rules = tls_private_rules("lan0")
+    assert any(rule[rule.index("-d") + 1] == "192.168.0.0/16" and rule[-1] == "RETURN" for rule in nat_rules)
+    assert any(rule[-1] == "ACCEPT" and "udp" in rule for rule in filter_rules)
+    assert tls_private_rules("") == ([], [])
+    passed = ips_passthrough_rules()
+    assert ["-d", "10.0.0.0/8", "-j", "RETURN"] in passed
+    assert ["-p", "tcp", "--dport", "3389", "-j", "RETURN"] in passed
+    assert ["-o", "wg+", "-j", "RETURN"] in passed
+    jump = ips_jump_rules(["lan0"], "wan0")
+    assert jump[0][-1] == "FGUARD_IPS"
+    assert "NFQUEUE" not in jump[0]
+
+
+def test_category_feed_keeps_normal_names():
+    assert category_domain_safe("bad.example")
+    assert category_domain_safe("google.com") is False
+    assert category_domain_safe("com") is False
+    assert "CA:TRUE" in INSPECTION_CA_CONFIG
+    assert "keyCertSign" in INSPECTION_CA_CONFIG
 
 
 def test_tls_stays_off_without_confirmation():

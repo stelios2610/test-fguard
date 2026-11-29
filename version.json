@@ -1,6 +1,6 @@
 {
-  "version": "1.0.46",
-  "date": "2026-11-24",
+  "version": "1.0.47",
+  "date": "2026-11-29",
   "product": "FGUARD",
   "changelog": [
     "The factory admin password must be replaced before the rest of the UI opens. An existing password is left as it is.",
@@ -12,6 +12,9 @@
     "Optional threat signatures, application identification, HTTPS categories, decrypted antivirus, safer HTTPS bypasses, and policy push. All stay off until enabled.",
     "Optional address groups, rule schedules, VLAN-to-VLAN rules, hit counters, full HA policy sync, Suricata interface choice, signature alert or drop, larger block lists, traffic graphs, and protocol identification. All stay off until enabled.",
     "HTTPS inspection and the saved Spamhaus address list come back after a reboot when they were already enabled.",
-    "HTTPS inspection can skip devices by IPv4 address, so a camera keeps its own cloud connection."
+    "HTTPS inspection can skip devices by IPv4 address, so a camera keeps its own cloud connection.",
+    "HTTPS inspection leaves private networks and site-to-site alone, and the certificate it creates can actually sign sites.",
+    "Signature IPS does not queue RDP or tunnel traffic, and signature rules stay on alert unless drop is chosen.",
+    "URL categories no longer include the ad list, and they cannot blackhole Windows or Google names."
   ]
 }

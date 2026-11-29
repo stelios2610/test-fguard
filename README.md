@@ -2,7 +2,7 @@
 
 **FGUARD** is a professional-grade network security gateway with a full web-based management interface. Built on Linux, it provides enterprise firewall features for small and medium businesses, branch offices, and home labs.
 
-> Current version: **v1.0.46**
+> Current version: **v1.0.47**
 
 ---
 
@@ -23,7 +23,7 @@
 ### Security
 - **GeoIP Blocking** — block traffic by country using ipset
 - **Web Filter** — DNS blocking for custom domains and small built-in category lists, plus DoH and QUIC blocking. It does not decrypt HTTPS.
-- **Traffic Security** — optional Suricata IPS on LAN-to-WAN client traffic, Emerging Threats open signatures, application identification, URL categories in DNS and on TLS names, ClamAV on extracted and decrypted files, and HTTPS inspection. All of these stay off until an administrator enables them. HTTPS inspection also requires an explicit confirmation, bypasses updates and banks, and blocks QUIC. A stopped IPS fails open. These feeds are not FortiGuard and this is not a certified throughput rating.
+- **Traffic Security** — optional Suricata IPS on LAN-to-WAN client traffic, Emerging Threats open signatures, application identification, URL categories in DNS and on TLS names, ClamAV on extracted and decrypted files, and HTTPS inspection. All of these stay off until an administrator enables them. HTTPS inspection also requires an explicit confirmation, leaves private networks and site-to-site alone, and blocks QUIC only toward the internet. A stopped IPS fails open. RDP and tunnel traffic are not queued. These feeds are not FortiGuard and this is not a certified throughput rating.
 - **Policy push** — send the traffic switches to other FGUARD nodes. It does not turn on HTTPS inspection remotely.
 - **Rule depth** — optional address and port groups, weekly schedules, VLAN-to-VLAN rules, and hit counters. Off until enabled.
 - **HA policy sync** — optional copy of rules, NAT, and groups to the backup. The backup keeps its role and password. Off until enabled.

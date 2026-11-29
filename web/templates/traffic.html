@@ -22,7 +22,7 @@
     </div>
     <div>
       <div class="card-title">URL categories</div>
-      <p class="text-muted">Malware, phishing, adult, gambling, and ads from the Block List Project. DNS only. HTTPS sites are not decrypted.</p>
+      <p class="text-muted">Malware, phishing, adult, and gambling from the Block List Project. DNS only. Ads stay off, because those lists break normal sites. HTTPS is not decrypted.</p>
       <button class="btn btn-success" onclick="setCategories(true)">Download and enable</button>
       <button class="btn btn-secondary" onclick="setCategories(false)">Disable</button>
       <div class="text-muted" style="margin-top:8px">Status: {{ 'on' if traffic.categories_enabled else 'off' }}</div>
@@ -36,12 +36,12 @@
     </div>
     <div>
       <div class="card-title">HTTPS inspection</div>
-      <p class="text-muted">Decrypts client HTTPS. Bypasses Windows, Apple, Google, banks, and certificate sites, and blocks QUIC so the browser uses TLS. Clients still need the firewall CA. <a href="/api/traffic/ca">Download CA</a></p>
+      <p class="text-muted">Decrypts client HTTPS to the internet. Traffic to other sites and private networks is not inspected. Clients need this firewall's CA installed as a trusted root. <a href="/api/traffic/ca">Download CA</a></p>
       <label style="display:block;margin:8px 0"><input type="checkbox" id="tls-confirm"> I confirm clients will install the firewall CA</label>
       <button class="btn btn-danger" onclick="setTls(true)">Download and enable</button>
       <button class="btn btn-secondary" onclick="setTls(false)">Disable</button>
       <div class="text-muted" style="margin-top:8px">Status: {{ 'on' if traffic.tls_enabled else 'off' }}</div>
-      <p class="text-muted" style="margin-top:12px">Excluded devices skip inspection and keep their own cloud connection. One IPv4 address per line, for example the living-room camera.</p>
+      <p class="text-muted" style="margin-top:12px">Excluded devices skip inspection. Add the camera and the phone that opens its app, one IPv4 address per line. The app does not accept the firewall certificate.</p>
       <textarea class="form-control" id="tls-exclude" rows="4" placeholder="192.168.0.40">{{ traffic.tls_exclude }}</textarea>
       <button class="btn btn-secondary" style="margin-top:8px" onclick="saveTlsExclude()">Save exclusions</button>
     </div>
@@ -106,7 +106,7 @@
     <div>
       <div class="card-title">Signature mode</div>
       <p class="text-muted">Alert only records. Drop blocks. A sid can be disabled. Auto-update runs only after you turn it on and signatures are already installed.</p>
-      <select class="form-control" id="sig-mode"><option value="drop">drop</option><option value="alert">alert</option></select>
+      <select class="form-control" id="sig-mode"><option value="alert" selected>alert</option><option value="drop">drop</option></select>
       <input class="form-control" id="sig-sid" placeholder="sid to disable">
       <button class="btn btn-success" onclick="setSigMode(true)">Enable mode</button>
       <button class="btn btn-secondary" onclick="setSigMode(false)">Disable mode</button>
