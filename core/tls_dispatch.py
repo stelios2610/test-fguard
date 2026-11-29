@@ -19,7 +19,9 @@ from core.traffic_security import DNS_KEEP, PRIVATE_NETS, TLS_DIR
 
 LEAF_DIR = os.path.join(TLS_DIR, "leaves")
 BLOCK_NAMES = "/etc/fguard/tls-block-names.txt"
+OUR_ADDRESSES = "/etc/fguard/tls-our-addresses.txt"
 _block_cache = (-1.0, frozenset())
+_local_cache = (-1.0, frozenset())
 _SAFE_NAME = re.compile(r"[^a-z0-9.-]")
 _leaf_lock = threading.Lock()
 
@@ -86,21 +88,42 @@ def block_names():
     return _block_cache[1]
 
 
-def should_inspect(dest_ip, sni, suffixes=None, blocked=None):
-    """Show the firewall certificate only for a blocked public site.
+def our_addresses():
+    """Firewall addresses. A blocked name is sent here so the certificate can be shown."""
+    global _local_cache
+    try:
+        mtime = os.path.getmtime(OUR_ADDRESSES)
+    except OSError:
+        return frozenset()
+    if _local_cache[0] == mtime:
+        return _local_cache[1]
+    found = set()
+    try:
+        with open(OUR_ADDRESSES, encoding="utf-8", errors="ignore") as handle:
+            for line in handle:
+                item = line.strip()
+                if item and not item.startswith("#"):
+                    found.add(item)
+    except OSError:
+        found = set()
+    _local_cache = (mtime, frozenset(found))
+    return _local_cache[1]
+
+
+def should_inspect(dest_ip, sni, suffixes=None, blocked=None, local=None):
+    """Show the firewall certificate for a blocked name.
 
     A site the web blocker left open keeps the real certificate and opens.
-    A blocked site is shown ours, so the browser says the certificate is not trusted.
+    A blocked name is shown ours, including when DNS sent the browser to the firewall.
     """
-    if dest_is_private(dest_ip):
-        return False
     host = str(sni or "").strip().lower().rstrip(".")
-    if not host:
-        return False
     names = block_names() if blocked is None else blocked
-    if suffixes is not None and name_exempt(host, suffixes):
-        return False
-    return name_blocked(host, names)
+    if host and name_blocked(host, names):
+        if suffixes is not None and name_exempt(host, suffixes):
+            return False
+        return True
+    addresses = our_addresses() if local is None else local
+    return str(dest_ip or "") in set(addresses or [])
 
 
 def certificate_name(sni):

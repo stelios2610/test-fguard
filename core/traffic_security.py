@@ -21,7 +21,9 @@ SURICATA_YAML = "/etc/suricata/fguard-ips.yaml"
 RULES_DIR = "/var/lib/suricata/fguard"
 APP_RULES = os.path.join(RULES_DIR, "fguard-apps.rules")
 CATEGORY_DNS = "/etc/dnsmasq.d/fguard-categories.conf"
+CERT_DNS = "/etc/dnsmasq.d/fguard-certificate.conf"
 BLOCK_NAMES = "/etc/fguard/tls-block-names.txt"
+OUR_ADDRESSES = "/etc/fguard/tls-our-addresses.txt"
 FILESTORE = "/var/lib/suricata/fguard-files"
 TLS_DIR = "/etc/fguard/tls-inspect"
 TLS_CONTENT = "/var/log/fguard-tls-content"
@@ -273,6 +275,62 @@ def dnsmasq_lines(domains):
         lines.append("address=/%s/::" % domain)
     lines.append("")
     return "\n".join(lines)
+
+
+def certificate_dns_lines(domains, address):
+    """Send a blocked name to the firewall so the browser can see its certificate."""
+    lines = ["# Blocked names are answered with the firewall address."]
+    ip = str(address or "").strip()
+    seen = set()
+    for domain in domains or []:
+        name = str(domain or "").strip().lower().rstrip(".")
+        if not name or name in seen or not ip:
+            continue
+        seen.add(name)
+        lines.append("address=/%s/%s" % (name, ip))
+    lines.append("")
+    return "\n".join(lines)
+
+
+def parse_iface_ipv4(text):
+    """First IPv4 address in `ip addr` output."""
+    for line in str(text or "").splitlines():
+        parts = line.split()
+        if "inet" not in parts:
+            continue
+        ip = parts[parts.index("inet") + 1].split("/")[0]
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        return ip
+    return ""
+
+
+def own_redirect_rules(lan_iface, addresses, port=8443):
+    """Catch HTTPS aimed at the firewall itself. The private bypass would otherwise skip it."""
+    rules = []
+    for lan in lan_ifaces(lan_iface):
+        for ip in addresses or []:
+            rules.append([
+                "-i", lan, "-p", "tcp", "-d", str(ip), "--dport", "443",
+                "-m", "comment", "--comment", "fguard_tls_cert",
+                "-j", "REDIRECT", "--to-ports", str(port),
+            ])
+    return rules
+
+
+def guest_dns_rules(networks, resolver="1.1.1.1"):
+    """Guest DNS skips the firewall answer and resolves the real site."""
+    rules = []
+    for net in networks or []:
+        for proto in ("udp", "tcp"):
+            rules.append([
+                "-s", net, "-p", proto, "--dport", "53",
+                "-m", "comment", "--comment", "fguard_tls_guest_dns",
+                "-j", "DNAT", "--to-destination", "%s:53" % resolver,
+            ])
+    return rules
 
 
 def fetch_feed(url, limit=MAX_FEED_BYTES):
@@ -916,6 +974,63 @@ def _clear_category_dns():
         handle.write("# FGUARD category feed. Shown through the firewall certificate.\n")
 
 
+def lan_answer_addresses(lan_value):
+    """IPv4 addresses of the inspected LAN. Blocked names are answered with the first one."""
+    found = []
+    if not IS_LINUX:
+        return found
+    for iface in lan_ifaces(lan_value):
+        ok, out, _ = run(["ip", "-4", "addr", "show", "dev", iface])
+        if not ok:
+            continue
+        ip = parse_iface_ipv4(out or "")
+        if ip and ip not in found:
+            found.append(ip)
+    return found
+
+
+def web_answer_names():
+    """The web blocker's own names. Small enough to answer from the firewall."""
+    names = []
+    seen = set()
+    opened = set()
+    try:
+        from core.web_filter import _get_blocked_domains, open_domains
+        opened = open_domains()
+        for item in _get_blocked_domains():
+            item = str(item or "").strip().lower().rstrip(".")
+            if item and item not in seen:
+                seen.add(item)
+                names.append(item)
+    except Exception:
+        opened = set()
+    try:
+        from db import database
+        for rule in database.get_proxy_rules():
+            if not rule.get("enabled") or (rule.get("action") or "").upper() != "BLOCK":
+                continue
+            item = str(rule.get("pattern") or "").strip().lower().lstrip(".").rstrip(".")
+            if item and " " not in item and "/" not in item and "." in item and item not in seen:
+                seen.add(item)
+                names.append(item)
+    except Exception:
+        pass
+    return [item for item in names if not domain_left_open(item, opened)]
+
+
+def apply_certificate_nat(lan_iface, addresses, guest_nets, port=8443):
+    """Redirect HTTPS that DNS sent to the firewall. Guest DNS keeps the real address."""
+    if not IS_LINUX or not is_root():
+        return False
+    _drop_comment_rules("nat", "fguard_tls_cert")
+    _drop_comment_rules("nat", "fguard_tls_guest_dns")
+    for rule in reversed(own_redirect_rules(lan_iface, addresses, port)):
+        run(["iptables", "-t", "nat", "-I", "PREROUTING", "1"] + rule)
+    for rule in reversed(guest_dns_rules(guest_nets)):
+        run(["iptables", "-t", "nat", "-I", "PREROUTING", "1"] + rule)
+    return True
+
+
 def apply_categories(domains):
     if not IS_LINUX or not is_root():
         return False, "Category DNS requires Linux root"
@@ -928,11 +1043,16 @@ def apply_categories(domains):
         pass
     if tls_certificate_blocks():
         _clear_category_dns()
-        write_block_names(collect_block_names(domains))
+        use_certificate_for_blocks()
     else:
         with open(CATEGORY_DNS, "w", encoding="utf-8") as handle:
             handle.write(dnsmasq_lines(domains))
         write_block_names([])
+        try:
+            if os.path.isfile(CERT_DNS):
+                os.remove(CERT_DNS)
+        except OSError:
+            pass
     ok, _, err = run(["systemctl", "restart", "dnsmasq"], timeout=20)
     if not ok:
         return False, err or "dnsmasq did not restart"
@@ -940,23 +1060,41 @@ def apply_categories(domains):
 
 
 def use_certificate_for_blocks():
-    """Stop sinking blocked names in DNS so the browser can see the firewall certificate."""
+    """Answer blocked names with this firewall so the browser shows its certificate."""
     if not IS_LINUX or not is_root():
         return False
+    from db import database
     names = collect_block_names()
     write_block_names(names)
+    lan = database.get_setting("lan_interface", "") or ""
+    addresses = lan_answer_addresses(lan)
+    try:
+        os.makedirs(os.path.dirname(OUR_ADDRESSES), exist_ok=True)
+        with open(OUR_ADDRESSES, "w", encoding="utf-8") as handle:
+            handle.write("# The firewall addresses used for a blocked certificate.\n")
+            for ip in addresses:
+                handle.write(ip + "\n")
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(CERT_DNS), exist_ok=True)
+    with open(CERT_DNS, "w", encoding="utf-8") as handle:
+        handle.write(certificate_dns_lines(web_answer_names(), addresses[0] if addresses else ""))
     _clear_category_dns()
     try:
         from core.web_filter import DNSMASQ_FILTER, _write_hosts_filter
         os.makedirs(os.path.dirname(DNSMASQ_FILTER), exist_ok=True)
         with open(DNSMASQ_FILTER, "w", encoding="utf-8") as handle:
             handle.write("# FGUARD web filter. Blocked HTTPS shows the firewall certificate.\n")
-        # /etc/hosts overrides dnsmasq and was still answering 0.0.0.0,
-        # so the browser never started TLS and never saw the certificate.
+        # /etc/hosts overrides dnsmasq. A 0.0.0.0 line there never starts TLS.
         _write_hosts_filter([])
     except Exception:
         pass
-    run(["systemctl", "restart", "dnsmasq"], timeout=20)
+    try:
+        vlans = database.get_vlans()
+    except Exception:
+        vlans = []
+    apply_certificate_nat(lan, addresses, guest_networks(vlans))
+    run(["systemctl", "restart", "dnsmasq"], timeout=60)
     return True
 
 
@@ -975,6 +1113,18 @@ def restore_dns_blocks():
     with open(CATEGORY_DNS, "w", encoding="utf-8") as handle:
         handle.write(dnsmasq_lines(domains))
     write_block_names([])
+    try:
+        if os.path.isfile(CERT_DNS):
+            os.remove(CERT_DNS)
+    except OSError:
+        pass
+    try:
+        with open(OUR_ADDRESSES, "w", encoding="utf-8") as handle:
+            handle.write("")
+    except OSError:
+        pass
+    _drop_comment_rules("nat", "fguard_tls_cert")
+    _drop_comment_rules("nat", "fguard_tls_guest_dns")
     try:
         from core.web_filter import _get_blocked_domains, _write_dnsmasq_filter, _write_hosts_filter
         blocked = _get_blocked_domains()

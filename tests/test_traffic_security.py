@@ -5,7 +5,11 @@ import pytest
 from core.fleet import health_url, normalize_base_url, token_matches
 from core.session_sync import render_conntrackd_conf
 from core.traffic_security import (
+    certificate_dns_lines,
     dnsmasq_lines,
+    guest_dns_rules,
+    own_redirect_rules,
+    parse_iface_ipv4,
     interface_rates,
     nfqueue_rules,
     parse_domain_list,
@@ -139,6 +143,15 @@ def test_private_networks_and_rdp_stay_off_the_queue():
     assert inspection_ifaces("lan0", guest) == ["lan0"]
     assert guest_networks(guest) == ["192.168.20.0/24"]
     assert guest_networks(office) == []
+    cert_dns = certificate_dns_lines(["pornhub.com"], "192.168.1.1")
+    assert "address=/pornhub.com/192.168.1.1" in cert_dns
+    assert "0.0.0.0" not in cert_dns
+    assert certificate_dns_lines(["pornhub.com"], "") == "# Blocked names are answered with the firewall address.\n"
+    assert parse_iface_ipv4("2: lan0 inet 192.168.1.1/24 brd 192.168.1.255 scope global lan0") == "192.168.1.1"
+    redirect = own_redirect_rules("lan0", ["192.168.1.1"])
+    assert redirect[0][redirect[0].index("-d") + 1] == "192.168.1.1"
+    assert redirect[0][-1] == "8443"
+    assert guest_dns_rules(["192.168.20.0/24"])[0][-1] == "1.1.1.1:53"
     assert feed_kept("Gambling", {"Gambling": 0}) is False
     assert feed_kept("Malware", {"Malware": 1}) is True
     assert domain_left_open("www.youtube.com", ["youtube.com"])
@@ -170,7 +183,9 @@ def test_fortigate_policy_inspects_only_public_names():
     assert name_exempt("update.microsoft.com")
     assert name_exempt("notmicrosoft.com") is False
     assert name_exempt("")
-    assert should_inspect("192.168.1.20", "bwin.com", blocked={"bwin.com"}) is False
+    assert should_inspect("192.168.1.20", "bwin.com", blocked={"bwin.com"}, local=set())
+    assert should_inspect("192.168.1.20", "printer.local", blocked={"bwin.com"}, local=set()) is False
+    assert should_inspect("192.168.1.1", "", blocked=set(), local={"192.168.1.1"})
     assert should_inspect("1.1.1.1", "login.microsoftonline.com") is False
     assert should_inspect("1.1.1.1", "news.example") is False
     assert should_inspect("1.1.1.1", "www.youtube.com") is False

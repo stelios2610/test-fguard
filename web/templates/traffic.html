@@ -36,7 +36,7 @@
     </div>
     <div>
       <div class="card-title">HTTPS inspection</div>
-      <p class="text-muted">On the main LAN, a site blocked by Web Filter or URL categories is shown this firewall certificate. The browser then says the certificate is not trusted. Sites left open, and the guest network, keep the real certificate and open normally. <a href="/api/traffic/ca">Download CA</a></p>
+      <p class="text-muted">On the main LAN, a site blocked by Web Filter is sent to this firewall and shown its certificate. The browser then says the certificate is not trusted. Sites left open, and the guest network, keep the real certificate and open normally. <a href="/api/traffic/ca">Download CA</a></p>
       <label style="display:block;margin:8px 0"><input type="checkbox" id="tls-confirm"> I confirm clients will install the firewall CA</label>
       <button class="btn btn-danger" onclick="setTls(true)">Download and enable</button>
       <button class="btn btn-secondary" onclick="setTls(false)">Disable</button>
