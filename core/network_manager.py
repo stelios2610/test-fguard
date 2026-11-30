@@ -1034,8 +1034,7 @@ def apply_vlans():
             if not ok:
                 errors.append(f"{iface} IP: {err}")
 
-        # Allow VLAN → WAN forwarding
-        _fw_ensure_insert(1, ["FORWARD", "-i", iface, "-o", wan_if, "-j", "ACCEPT"])
+        # Internet for this VLAN comes from the Outgoing policy, not a hidden accept.
 
         # Allow firewall itself to be reachable from VLAN (DNS, DHCP, web UI)
         _fw_ensure_insert(3, ["INPUT", "-i", iface, "-j", "ACCEPT"])

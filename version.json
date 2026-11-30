@@ -1,8 +1,10 @@
 {
-  "version": "1.0.61",
+  "version": "1.0.65",
   "date": "2026-11-30",
   "product": "FGUARD",
   "changelog": [
+    "Internet is allowed by the Outgoing policy. NAT only changes the address. Traffic through the firewall that matches no rule is dropped. SSL VPN and site-to-site stay open. Disable Outgoing to cut internet.",
+    "A new installation does not add Default Block All OUT, and an update does not put that rule back. Default Block All IN still drops unmatched WAN traffic aimed at the firewall.",
     "A firewall rule can leave one device out of Web Filter, Application Control, or both. The two boxes are separate. HTTPS inspection still applies.",
     "Web Filter categories for social, anonymizers, and peer-to-peer are blocked by name during HTTPS inspection. Serious Suricata rules drop, and a downloaded file is scanned before the browser saves it.",
     "Microsoft, Apple, Google, the banks, private networks, mail, printers, RDP, and site-to-site keep their own connection.",
