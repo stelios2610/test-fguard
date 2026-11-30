@@ -59,6 +59,8 @@ class RuleDialog(QDialog):
 
         self.enabled_check = QCheckBox("Enabled")
         self.enabled_check.setChecked(bool(self.rule["enabled"]) if self.rule else True)
+        self.skip_filter = QCheckBox("Exclude from Web Filter and Application Control")
+        self.skip_filter.setChecked(bool(self.rule.get("skip_filter")) if self.rule else False)
 
         self.desc_edit = QTextEdit(self.rule.get("description", "") if self.rule else "")
         self.desc_edit.setMaximumHeight(60)
@@ -74,6 +76,7 @@ class RuleDialog(QDialog):
         layout.addRow("Remote Port", self.remote_port)
         layout.addRow("Priority", self.priority_spin)
         layout.addRow("", self.enabled_check)
+        layout.addRow("", self.skip_filter)
         layout.addRow("Description", self.desc_edit)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
@@ -85,6 +88,12 @@ class RuleDialog(QDialog):
     def _accept(self):
         if not self.name_edit.text().strip():
             QMessageBox.warning(self, "Validation", "Name is required.")
+            return
+        try:
+            from core.service_bypass import check_bypass_rule
+            check_bypass_rule(self.get_data())
+        except ValueError as exc:
+            QMessageBox.warning(self, "Validation", str(exc))
             return
         self.accept()
 
@@ -100,6 +109,7 @@ class RuleDialog(QDialog):
             "remote_port": self.remote_port.text().strip(),
             "priority": self.priority_spin.value(),
             "enabled": 1 if self.enabled_check.isChecked() else 0,
+            "skip_filter": 1 if self.skip_filter.isChecked() else 0,
             "description": self.desc_edit.toPlainText().strip(),
         }
 

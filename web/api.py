@@ -696,12 +696,23 @@ class RuleCreate(BaseModel):
     remote_port: str = ""; enabled: int = 1; priority: int = 100
     description: str = ""; interface: str = ""; log_match: int = 0
     schedule: str = ""; in_iface: str = ""; out_iface: str = ""
+    skip_filter: int = 0
+
+
+def _check_rule(rule: RuleCreate):
+    from core.parity import groups_enabled
+    from core.service_bypass import check_bypass_rule
+    try:
+        check_bypass_rule(rule.model_dump(), database.alias_map(), groups_enabled())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 @app.get("/api/rules")
 async def api_get_rules():
     return database.get_rules()
 @app.post("/api/rules")
 async def api_add_rule(rule: RuleCreate):
+    _check_rule(rule)
     database.add_rule(**rule.model_dump())
     rules = database.get_rules()
     new_rule = max(rules, key=lambda r: r["id"])
@@ -710,6 +721,7 @@ async def api_add_rule(rule: RuleCreate):
 
 @app.put("/api/rules/{rule_id}")
 async def api_update_rule(rule_id: int, rule: RuleCreate):
+    _check_rule(rule)
     database.update_rule(rule_id, **rule.model_dump())
     updated = next((r for r in database.get_rules() if r["id"] == rule_id), None)
     if updated:

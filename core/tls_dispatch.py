@@ -20,8 +20,10 @@ from core.traffic_security import DNS_KEEP, PRIVATE_NETS, TLS_DIR
 LEAF_DIR = os.path.join(TLS_DIR, "leaves")
 BLOCK_NAMES = "/etc/fguard/tls-block-names.txt"
 OUR_ADDRESSES = "/etc/fguard/tls-our-addresses.txt"
+BYPASS_CLIENTS = "/etc/fguard/service-bypass.txt"
 _block_cache = (-1.0, frozenset())
 _local_cache = (-1.0, frozenset())
+_bypass_cache = (-1.0, ())
 _SAFE_NAME = re.compile(r"[^a-z0-9.-]")
 _leaf_lock = threading.Lock()
 
@@ -108,6 +110,46 @@ def our_addresses():
         found = set()
     _local_cache = (mtime, frozenset(found))
     return _local_cache[1]
+
+
+def bypass_clients():
+    """Devices a firewall rule left out of Web Filter. Reread when the file changes."""
+    global _bypass_cache
+    try:
+        mtime = os.path.getmtime(BYPASS_CLIENTS)
+    except OSError:
+        return ()
+    if _bypass_cache[0] == mtime:
+        return _bypass_cache[1]
+    found = []
+    try:
+        with open(BYPASS_CLIENTS, encoding="utf-8", errors="ignore") as handle:
+            for line in handle:
+                item = line.strip()
+                if item and not item.startswith("#"):
+                    found.append(item)
+    except OSError:
+        found = []
+    _bypass_cache = (mtime, tuple(found))
+    return _bypass_cache[1]
+
+
+def client_exempt(ip, networks):
+    """True when this source was named by an exception rule."""
+    try:
+        addr = ipaddress.ip_address(str(ip))
+    except ValueError:
+        return False
+    for item in networks or []:
+        try:
+            if "/" in str(item):
+                if addr in ipaddress.ip_network(item, strict=False):
+                    return True
+            elif addr == ipaddress.ip_address(item):
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def should_inspect(dest_ip, sni, suffixes=None, blocked=None, local=None):
@@ -676,7 +718,12 @@ def handle_client(client, ca_key, ca_cert, scan_downloads=False, scanner=None):
             except Exception:
                 pass
             return
-        if name_blocked(sni, block_names()):
+        peer = ""
+        try:
+            peer = client.getpeername()[0]
+        except Exception:
+            peer = ""
+        if name_blocked(sni, block_names()) and not client_exempt(peer, bypass_clients()):
             _send_block_page(wrapped, hostname)
             return
         try:
