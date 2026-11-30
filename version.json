@@ -1,8 +1,9 @@
 {
-  "version": "1.0.61",
+  "version": "1.0.62",
   "date": "2026-11-30",
   "product": "FGUARD",
   "changelog": [
+    "Default Block All IN drops WAN traffic aimed at the firewall when no earlier rule allows it. OpenVPN stays open. WireGuard and IKE stay open only for known peers. LAN internet, port forwards, and Default Block All OUT stay as they are.",
     "A firewall rule can leave one device out of Web Filter, Application Control, or both. The two boxes are separate. HTTPS inspection still applies.",
     "Web Filter categories for social, anonymizers, and peer-to-peer are blocked by name during HTTPS inspection. Serious Suricata rules drop, and a downloaded file is scanned before the browser saves it.",
     "Microsoft, Apple, Google, the banks, private networks, mail, printers, RDP, and site-to-site keep their own connection.",

@@ -222,6 +222,35 @@ def apply_geoblock():
     return True, "Geoblock active: %d CIDRs, allowed countries: %s" % (count, ", ".join(allowed))
 
 
+def wan_input_rules(wan, peers, ipset_name):
+    """FGUARD_INPUT lines, in order.
+
+    An allowed country returns to the policy chain. Default Block All IN
+    then drops whatever no earlier rule allows. OpenVPN stays accepted
+    here, and site-to-site ports stay limited to known peers.
+    """
+    rules = [
+        "-m state --state ESTABLISHED,RELATED -j ACCEPT",
+        "-i lo -j ACCEPT",
+        "-i %s -s 10.0.0.0/8 -j RETURN" % wan,
+        "-i %s -s 172.16.0.0/12 -j RETURN" % wan,
+        "-i %s -s 192.168.0.0/16 -j RETURN" % wan,
+        "! -i %s -j RETURN" % wan,
+        "-i %s -p tcp -m multiport --dports 22,80,8080,8888 -j DROP" % wan,
+        "-i %s -p udp --dport 1194 -j ACCEPT" % wan,
+        "-i %s -p tcp --dport 1194 -j ACCEPT" % wan,
+    ]
+    for peer in peers or []:
+        rules.append(
+            "-i %s -p udp -m multiport --dports 500,4500,51820 -s %s -j ACCEPT" % (wan, peer)
+        )
+    if peers:
+        rules.append("-i %s -p udp -m multiport --dports 500,4500,51820 -j DROP" % wan)
+    rules.append("-i %s -m set --match-set %s src -j RETURN" % (wan, ipset_name))
+    rules.append("-i %s -j DROP" % wan)
+    return rules
+
+
 def _apply_chain_rules(wan):
     """Rebuild FGUARD_INPUT with proper geoblock rules."""
     # Flush chain
@@ -230,40 +259,8 @@ def _apply_chain_rules(wan):
     def ipt(args):
         subprocess.run("iptables -A %s %s" % (CHAIN, args), shell=True)
 
-    # 1. Always allow established/related (responses to server's outbound)
-    ipt("-m state --state ESTABLISHED,RELATED -j ACCEPT")
-    ipt("-i lo -j ACCEPT")
-
-    # 2. Private ranges on WAN (Cosmote LAN 192.168.100.0/24, etc.)
-    ipt("-i %s -s 10.0.0.0/8 -j RETURN" % wan)
-    ipt("-i %s -s 172.16.0.0/12 -j RETURN" % wan)
-    ipt("-i %s -s 192.168.0.0/16 -j RETURN" % wan)
-
-    # 3. LAN / non-WAN traffic: skip geoblock
-    ipt("! -i %s -j RETURN" % wan)
-
-    # 4. Management never on the public WAN — EU scanners were still
-    #    hitting SSH/GUI because EU is in the GeoIP allow list.
-    ipt("-i %s -p tcp -m multiport --dports 22,80,8080,8888 -j DROP" % wan)
-
-    # SSL VPN (OpenVPN) must stay reachable for road warriors on both
-    # 192.168.0.254 and 10.16.0.1. Do not DROP 1194 here — GeoIP still
-    # applies to everything else. Site-to-site WG/IKE stay peer-locked.
-    ipt("-i %s -p udp --dport 1194 -j ACCEPT" % wan)
-    ipt("-i %s -p tcp --dport 1194 -j ACCEPT" % wan)
-
-    # 5. IKE / NAT-T / WireGuard only from known site-to-site peers
-    peers = _s2s_peer_ips()
-    for peer in peers:
-        ipt("-i %s -p udp -m multiport --dports 500,4500,51820 -s %s -j ACCEPT" % (wan, peer))
-    if peers:
-        ipt("-i %s -p udp -m multiport --dports 500,4500,51820 -j DROP" % wan)
-
-    # 6. Allow remaining WAN from allowed countries
-    ipt("-i %s -m set --match-set %s src -j ACCEPT" % (wan, IPSET_NAME))
-
-    # 7. DROP everything else from WAN
-    ipt("-i %s -j DROP" % wan)
+    for rule in wan_input_rules(wan, _s2s_peer_ips(), IPSET_NAME):
+        ipt(rule)
 
     _ensure_input_jump()
     _apply_ipv6_wan_drop(wan)
@@ -504,9 +501,9 @@ iptables -A $CHAIN -i $WAN -s 10.0.0.0/8 -j RETURN
 iptables -A $CHAIN -i $WAN -s 172.16.0.0/12 -j RETURN
 iptables -A $CHAIN -i $WAN -s 192.168.0.0/16 -j RETURN
 iptables -A $CHAIN ! -i $WAN -j RETURN
-iptables -A $CHAIN -i $WAN -m set --match-set $IPSET src -j ACCEPT
 iptables -A $CHAIN -i $WAN -p udp --dport 1194 -j ACCEPT
 iptables -A $CHAIN -i $WAN -p tcp --dport 1194 -j ACCEPT
+iptables -A $CHAIN -i $WAN -m set --match-set $IPSET src -j RETURN
 iptables -A $CHAIN -i $WAN -j DROP
 iptables -D INPUT -j $CHAIN 2>/dev/null
 iptables -I INPUT 1 -j $CHAIN

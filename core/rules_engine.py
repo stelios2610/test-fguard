@@ -194,6 +194,14 @@ def _is_default_deny(rule):
         return False
 
 
+def _is_wan_unhandled_deny(rule):
+    """Last inbound policy: drop WAN packets aimed at the firewall itself."""
+    return (
+        (rule.get("name") or "") == "Default Block All IN"
+        and (rule.get("direction") or "") == "IN"
+    )
+
+
 def _enforce_default_deny():
     return database.get_setting("enforce_default_deny", "0") == "1"
 
@@ -207,6 +215,8 @@ def _wan_scoped(rule):
 def _should_install(rule):
     if not rule.get("enabled"):
         return False
+    if _is_wan_unhandled_deny(rule):
+        return True
     if _is_default_deny(rule):
         return _enforce_default_deny()
     if rule.get("action") == "ALLOW" and not _enforce_default_deny():
@@ -283,8 +293,35 @@ def _append_rule(rule):
     return True, "OK" if installed else "Stored"
 
 
+def wan_keep_args(wan, peers):
+    """Accept VPN on the WAN before the unhandled drop. Management ports stay closed."""
+    rules = []
+    for proto in ("udp", "tcp"):
+        rules.append([
+            "-A", RULES_IN, "-i", wan, "-p", proto, "--dport", "1194",
+            "-m", "comment", "--comment", "fguard_wan_openvpn", "-j", "ACCEPT",
+        ])
+    for peer in peers or []:
+        rules.append([
+            "-A", RULES_IN, "-i", wan, "-p", "udp", "-m", "multiport",
+            "--dports", "500,4500,51820", "-s", peer,
+            "-m", "comment", "--comment", "fguard_wan_peer", "-j", "ACCEPT",
+        ])
+    return rules
+
+
+def wan_unhandled_drop_args(wan, rule_id):
+    return [
+        "-A", RULES_IN, "-i", wan,
+        "-m", "comment", "--comment", "fguard_%s" % rule_id,
+        "-j", "DROP",
+    ]
+
+
 def _append_one(rule):
     """Install one concrete rule into the policy chains. Never a catch-all."""
+    if _is_wan_unhandled_deny(rule):
+        return True, "WAN unhandled deny is installed on the WAN interface", False
     port = _port_to_iptables(_service_port(rule))
     action = "ACCEPT" if rule.get("action") == "ALLOW" else "DROP"
     proto = (rule.get("protocol") or "ANY").upper()
@@ -338,6 +375,27 @@ def _append_one(rule):
                 return False, msg, False
             installed = True
     return True, "OK" if installed else "Stored", installed
+
+
+def _wan_peer_ips():
+    try:
+        from core.geoblock import _s2s_peer_ips
+        return list(_s2s_peer_ips())
+    except Exception:
+        return []
+
+
+def _install_wan_unhandled(rules, wan, peers):
+    """Drop new WAN sessions to the firewall after VPN keeps. LAN and forwards are untouched."""
+    for args in wan_keep_args(wan, peers):
+        _ipt(args)
+    for rule in rules:
+        _ipt(wan_unhandled_drop_args(wan, rule.get("id") or "in"))
+    try:
+        from core.geoblock import _apply_ipv6_wan_drop
+        _apply_ipv6_wan_drop(wan)
+    except Exception:
+        pass
 
 
 def _install_deny_guards():
@@ -489,10 +547,12 @@ def remove_rule_from_windows(rule):
 
 
 def sync_all_rules():
-    """Install enabled, specific firewall rules.
+    """Install enabled firewall rules.
 
-    Default Block All stays off unless settings.enforce_default_deny is 1.
-    Turning that on with the current rule list would drop DNS, DHCP and ESP.
+    Default Block All IN drops new sessions from the WAN to the firewall.
+    OpenVPN stays open. WireGuard and IKE stay open only for known peers.
+    Default Block All OUT stays off unless settings.enforce_default_deny is 1.
+    Turning that outbound switch on with the current rule list would drop DNS, DHCP and ESP.
     GeoBlock's FGUARD_INPUT chain is not flushed.
     """
     if not IS_LINUX:
@@ -504,12 +564,20 @@ def sync_all_rules():
         _ipt(["-F", chain])
         _ipt(["-A", chain, "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "RETURN"])
     rules = database.get_rules()
-    deny = [r for r in rules if _should_install(r) and _is_default_deny(r)]
+    wan_deny = [r for r in rules if _should_install(r) and _is_wan_unhandled_deny(r)]
+    deny = [
+        r for r in rules
+        if _should_install(r) and _is_default_deny(r) and not _is_wan_unhandled_deny(r)
+    ]
     specific = [r for r in rules if _should_install(r) and not _is_default_deny(r)]
     results = []
     for rule in specific:
         ok, msg = _append_rule(rule)
         results.append((rule["name"], ok, msg))
+    if wan_deny:
+        _install_wan_unhandled(wan_deny, _detect_wan_iface(), _wan_peer_ips())
+        for rule in wan_deny:
+            results.append((rule["name"], True, "WAN"))
     if deny:
         _install_deny_guards()
         for rule in deny:

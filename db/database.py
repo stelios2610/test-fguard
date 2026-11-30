@@ -762,9 +762,24 @@ def initialize():
     conn.close()
 
     _seed_default_rules()
+    _note_wan_unhandled_deny()
     _seed_default_app_rules()
     _seed_default_interfaces()
     _migrate_dns_hosts_from_files()
+
+
+def _note_wan_unhandled_deny():
+    """Tell an existing install what Default Block All IN now does."""
+    conn = get_connection()
+    conn.execute(
+        """UPDATE rules SET description = ?
+           WHERE name = 'Default Block All IN'
+             AND direction = 'IN'
+             AND description = 'Default deny inbound - change only if needed'""",
+        ("Drops WAN traffic to the firewall when no earlier rule allows it",),
+    )
+    conn.commit()
+    conn.close()
 
 
 def _seed_default_rules():
@@ -813,7 +828,7 @@ def _seed_default_rules():
         ("Block UPnP",              "BLOCK", "BOTH", "UDP",  "", "", "", "1900", 9009, "UPnP discovery"),
         ("Block mDNS from WAN",     "BLOCK", "IN",   "UDP",  "", "", "", "5353", 9010, "mDNS from WAN"),
         # ── Priority 9999: Default deny all ──────────────────────────────────
-        ("Default Block All IN",    "BLOCK", "IN",   "ANY",  "", "", "", "", 9999, "Default deny inbound - change only if needed"),
+        ("Default Block All IN",    "BLOCK", "IN",   "ANY",  "", "", "", "", 9999, "Drops WAN traffic to the firewall when no earlier rule allows it"),
         ("Default Block All OUT",   "BLOCK", "OUT",  "ANY",  "", "", "", "", 9999, "Default deny outbound - add ALLOW rules above"),
     ]
 
