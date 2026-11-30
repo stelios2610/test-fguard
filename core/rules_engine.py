@@ -202,6 +202,11 @@ def _is_wan_unhandled_deny(rule):
     )
 
 
+def _is_outgoing_policy(rule):
+    """The policy that allows internal networks out to the internet."""
+    return (rule.get("name") or "") == "Outgoing" and (rule.get("action") or "") == "ALLOW"
+
+
 def _enforce_default_deny():
     return database.get_setting("enforce_default_deny", "0") == "1"
 
@@ -215,7 +220,7 @@ def _wan_scoped(rule):
 def _should_install(rule):
     if not rule.get("enabled"):
         return False
-    if _is_wan_unhandled_deny(rule):
+    if _is_wan_unhandled_deny(rule) or _is_outgoing_policy(rule):
         return True
     if _is_default_deny(rule):
         return _enforce_default_deny()
@@ -318,10 +323,69 @@ def wan_unhandled_drop_args(wan, rule_id):
     ]
 
 
+def forward_policy_args(wan, outgoing_enabled):
+    """Through-firewall policy. NAT is not one of these rules.
+
+    Replies and port forwards stay open. Outgoing allows private networks
+    to the WAN. Everything else is dropped.
+    """
+    rules = [
+        ["-A", "FGUARD_POLICY", "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"],
+        ["-A", "FGUARD_POLICY", "-m", "conntrack", "--ctstate", "DNAT", "-j", "ACCEPT"],
+    ]
+    if outgoing_enabled:
+        for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"):
+            rules.append([
+                "-A", "FGUARD_POLICY", "!", "-i", wan, "-o", wan, "-s", net,
+                "-m", "comment", "--comment", "fguard_outgoing", "-j", "ACCEPT",
+            ])
+    rules.append([
+        "-A", "FGUARD_POLICY", "-m", "comment", "--comment", "fguard_unhandled", "-j", "DROP",
+    ])
+    return rules
+
+
+def _hidden_lan_wan_accept(line, wan):
+    """A blanket LAN-to-WAN accept left by router mode. VPN rules are not these."""
+    parts = line.split()
+    if parts != ["-A", parts[1] if len(parts) > 1 else "", "-i", parts[3] if len(parts) > 3 else "", "-o", wan, "-j", "ACCEPT"]:
+        return False
+    iface = parts[3]
+    return not (iface == "lo" or iface.startswith("tun") or iface.startswith("wg"))
+
+
+def _delete_hidden_outgoing(wan):
+    for chain in ("FGUARD_FORWARD", "FORWARD"):
+        ok, out, _ = run(["iptables", "-S", chain])
+        if not ok:
+            continue
+        for line in out.splitlines():
+            if _hidden_lan_wan_accept(line, wan):
+                spec = line.split()
+                spec[0] = "-D"
+                _ipt(spec)
+
+
+def _install_forward_policy(outgoing_enabled, wan):
+    """Install the through-firewall policy at the end of FORWARD."""
+    _delete_hidden_outgoing(wan)
+    _ipt(["-N", "FGUARD_POLICY"])
+    _ipt(["-F", "FGUARD_POLICY"])
+    for args in forward_policy_args(wan, outgoing_enabled):
+        _ipt(args)
+    while True:
+        ok, _, _ = run(["iptables", "-D", "FORWARD", "-j", "FGUARD_POLICY"])
+        if not ok:
+            break
+    _ipt(["-A", "FORWARD", "-j", "FGUARD_POLICY"])
+
+
 def _append_one(rule):
     """Install one concrete rule into the policy chains. Never a catch-all."""
     if _is_wan_unhandled_deny(rule):
         return True, "WAN unhandled deny is installed on the WAN interface", False
+    if _is_outgoing_policy(rule):
+        return True, "Outgoing is installed as the internet policy", False
     port = _port_to_iptables(_service_port(rule))
     action = "ACCEPT" if rule.get("action") == "ALLOW" else "DROP"
     proto = (rule.get("protocol") or "ANY").upper()
@@ -569,7 +633,11 @@ def sync_all_rules():
         r for r in rules
         if _should_install(r) and _is_default_deny(r) and not _is_wan_unhandled_deny(r)
     ]
-    specific = [r for r in rules if _should_install(r) and not _is_default_deny(r)]
+    specific = [
+        r for r in rules
+        if _should_install(r) and not _is_default_deny(r) and not _is_outgoing_policy(r)
+    ]
+    outgoing = [r for r in rules if _should_install(r) and _is_outgoing_policy(r)]
     results = []
     for rule in specific:
         ok, msg = _append_rule(rule)
@@ -588,6 +656,10 @@ def sync_all_rules():
         apply_service_bypass()
     except Exception:
         pass
+    wan = _detect_wan_iface()
+    _install_forward_policy(bool(outgoing), wan)
+    for rule in outgoing:
+        results.append((rule["name"], True, "Outgoing"))
     return results
 
 
@@ -611,11 +683,9 @@ def setup_router_mode(wan_iface, lan_iface):
     _ensure_chains()
     _setup_linux_forwarding()
     _setup_nat_masquerade(wan_iface)
-    # Allow established/related traffic
+    # NAT only translates. The Outgoing policy is what allows LAN to the internet.
     _ipt(["-A", f"{CHAIN_PREFIX}_FORWARD", "-m", "state",
           "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"])
-    # Allow LAN to WAN
-    _ipt(["-A", f"{CHAIN_PREFIX}_FORWARD", "-i", lan_iface, "-o", wan_iface, "-j", "ACCEPT"])
     database.add_log("INFO", details=f"Router mode enabled: WAN={wan_iface} LAN={lan_iface}")
     return True, f"Router mode active (WAN={wan_iface}, LAN={lan_iface})"
 

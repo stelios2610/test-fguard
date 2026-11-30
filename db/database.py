@@ -763,6 +763,7 @@ def initialize():
 
     _seed_default_rules()
     _note_wan_unhandled_deny()
+    _ensure_outgoing_policy()
     _seed_default_app_rules()
     _seed_default_interfaces()
     _migrate_dns_hosts_from_files()
@@ -780,6 +781,26 @@ def _note_wan_unhandled_deny():
     )
     conn.commit()
     conn.close()
+
+
+def _ensure_outgoing_policy():
+    """Add the internet policy once. Deleting it later keeps it deleted."""
+    if get_setting("outgoing_seeded", "0") == "1":
+        return
+    conn = get_connection()
+    row = conn.execute("SELECT id FROM rules WHERE name = 'Outgoing'").fetchone()
+    if not row:
+        conn.execute("""
+            INSERT INTO rules (name, action, direction, protocol, local_ip, remote_ip,
+                local_port, remote_port, priority, enabled, created_at, description)
+            VALUES ('Outgoing', 'ALLOW', 'BOTH', 'ANY', '', '', '', '', 9900, 1, ?, ?)
+        """, (
+            datetime.now().isoformat(),
+            "Allows LAN and VLANs to the internet. NAT only changes the address. Disable this rule to cut internet.",
+        ))
+        conn.commit()
+    conn.close()
+    set_setting("outgoing_seeded", "1")
 
 
 def _seed_default_rules():
@@ -827,6 +848,7 @@ def _seed_default_rules():
         ("Block WinRM from WAN",    "BLOCK", "IN",   "TCP",  "", "0.0.0.0/0", "", "5985-5986", 9008, "WinRM from internet"),
         ("Block UPnP",              "BLOCK", "BOTH", "UDP",  "", "", "", "1900", 9009, "UPnP discovery"),
         ("Block mDNS from WAN",     "BLOCK", "IN",   "UDP",  "", "", "", "5353", 9010, "mDNS from WAN"),
+        ("Outgoing",                "ALLOW", "BOTH", "ANY",  "", "", "", "", 9900, "Allows LAN and VLANs to the internet. NAT only changes the address. Disable this rule to cut internet."),
         # ── Priority 9999: Default deny all ──────────────────────────────────
         ("Default Block All IN",    "BLOCK", "IN",   "ANY",  "", "", "", "", 9999, "Drops WAN traffic to the firewall when no earlier rule allows it"),
     ]

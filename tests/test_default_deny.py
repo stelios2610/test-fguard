@@ -23,6 +23,12 @@ def test_inbound_deny_installs_and_outbound_stays_off(fresh_db, monkeypatch):
         "remote_port": "",
     }
     assert "Default Block All OUT" not in names
+    outgoing_rows = [rule for rule in fresh_db.get_rules() if rule["name"] == "Outgoing"]
+    assert len(outgoing_rows) == 1
+    outgoing = outgoing_rows[0]
+    assert outgoing["action"] == "ALLOW"
+    assert rules_engine._is_outgoing_policy(outgoing)
+    assert rules_engine._should_install(outgoing)
     assert rules_engine._is_wan_unhandled_deny(inbound)
     assert rules_engine._should_install(inbound)
     assert not rules_engine._should_install(outbound)
@@ -55,6 +61,23 @@ def test_wan_drop_closes_management_and_keeps_vpn():
     assert drop == (
         "-A FGUARD_RULES_IN -i ens1 -m comment --comment fguard_9 -j DROP"
     )
+
+
+def test_outgoing_policy_allows_private_networks_then_drops():
+    from core.rules_engine import forward_policy_args, _hidden_lan_wan_accept
+
+    enabled = forward_policy_args("eth0", True)
+    flat = [" ".join(rule) for rule in enabled]
+    assert flat[0].endswith("ESTABLISHED,RELATED -j ACCEPT")
+    assert "DNAT -j ACCEPT" in flat[1]
+    assert any("fguard_outgoing" in rule and "-s 10.0.0.0/8" in rule and "-o eth0" in rule for rule in flat)
+    assert flat[-1].endswith("fguard_unhandled -j DROP")
+    disabled = [" ".join(rule) for rule in forward_policy_args("eth0", False)]
+    assert not any("fguard_outgoing" in rule for rule in disabled)
+    assert disabled[-1].endswith("fguard_unhandled -j DROP")
+    assert _hidden_lan_wan_accept("-A FGUARD_FORWARD -i eth1 -o eth0 -j ACCEPT", "eth0")
+    assert not _hidden_lan_wan_accept("-A FORWARD -i tun0 -o eth0 -j ACCEPT", "eth0")
+    assert not _hidden_lan_wan_accept("-A FORWARD -i eth1 -o eth0 -p tcp -j ACCEPT", "eth0")
 
 
 def test_allowed_country_returns_to_policy():
