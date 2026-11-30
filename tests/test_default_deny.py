@@ -10,7 +10,19 @@ def test_inbound_deny_installs_and_outbound_stays_off(fresh_db, monkeypatch):
     from core import rules_engine
 
     inbound = _rule(fresh_db, "Default Block All IN")
-    outbound = _rule(fresh_db, "Default Block All OUT")
+    names = [rule["name"] for rule in fresh_db.get_rules()]
+    outbound = {
+        "name": "Default Block All OUT",
+        "enabled": 1,
+        "action": "BLOCK",
+        "direction": "OUT",
+        "priority": 9999,
+        "local_ip": "",
+        "remote_ip": "",
+        "local_port": "",
+        "remote_port": "",
+    }
+    assert "Default Block All OUT" not in names
     assert rules_engine._is_wan_unhandled_deny(inbound)
     assert rules_engine._should_install(inbound)
     assert not rules_engine._should_install(outbound)

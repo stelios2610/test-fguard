@@ -829,7 +829,6 @@ def _seed_default_rules():
         ("Block mDNS from WAN",     "BLOCK", "IN",   "UDP",  "", "", "", "5353", 9010, "mDNS from WAN"),
         # ── Priority 9999: Default deny all ──────────────────────────────────
         ("Default Block All IN",    "BLOCK", "IN",   "ANY",  "", "", "", "", 9999, "Drops WAN traffic to the firewall when no earlier rule allows it"),
-        ("Default Block All OUT",   "BLOCK", "OUT",  "ANY",  "", "", "", "", 9999, "Default deny outbound - add ALLOW rules above"),
     ]
 
     conn = get_connection()
