@@ -696,7 +696,7 @@ class RuleCreate(BaseModel):
     remote_port: str = ""; enabled: int = 1; priority: int = 100
     description: str = ""; interface: str = ""; log_match: int = 0
     schedule: str = ""; in_iface: str = ""; out_iface: str = ""
-    skip_filter: int = 0
+    skip_filter: int = 0; skip_web: int = 0; skip_app: int = 0
 
 
 def _check_rule(rule: RuleCreate):

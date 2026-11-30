@@ -63,7 +63,7 @@
         {% for r in rules %}
         <tr id="rule-{{ r.id }}">
           <td class="text-muted">{{ r.id }}</td>
-          <td>{{ r.name }}{% if r.skip_filter %}<div class="text-muted">Web Filter and Application Control off</div>{% endif %}</td>
+          <td>{{ r.name }}{% if r.skip_web and r.skip_app %}<div class="text-muted">Web Filter and Application Control off</div>{% elif r.skip_web %}<div class="text-muted">Web Filter off</div>{% elif r.skip_app %}<div class="text-muted">Application Control off</div>{% endif %}</td>
           <td><span class="badge badge-{{ 'allow' if r.action == 'ALLOW' else 'block' }}">{{ r.action }}</span></td>
           <td>{{ r.direction }}</td>
           <td>{{ r.protocol or 'ANY' }}</td>
@@ -182,9 +182,12 @@
       </div>
       <div class="form-group">
         <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-          <input type="checkbox" id="rule-skip-filter"> Exclude from Web Filter and Application Control
+          <input type="checkbox" id="rule-skip-web"> Exclude from Web Filter
         </label>
-        <div class="text-muted">Put the device in Local IP. Direction is OUT or BOTH, action is ALLOW. HTTPS inspection still applies.</div>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:8px">
+          <input type="checkbox" id="rule-skip-app"> Exclude from Application Control
+        </label>
+        <div class="text-muted">Each box stands alone. Put the device in Local IP. Direction is OUT or BOTH, action is ALLOW. HTTPS inspection still applies.</div>
       </div>
     </div>
     <div class="modal-footer">
@@ -213,7 +216,8 @@ function ruleData() {
     schedule: document.getElementById('rule-schedule').value.trim(),
     in_iface: document.getElementById('rule-in-iface').value.trim(),
     out_iface: document.getElementById('rule-out-iface').value.trim(),
-    skip_filter: document.getElementById('rule-skip-filter').checked ? 1 : 0,
+    skip_web: document.getElementById('rule-skip-web').checked ? 1 : 0,
+    skip_app: document.getElementById('rule-skip-app').checked ? 1 : 0,
   };
 }
 
@@ -227,7 +231,8 @@ function clearRuleForm() {
   document.getElementById('rule-direction').value = 'IN';
   document.getElementById('rule-protocol').value = 'ANY';
   document.getElementById('rule-enabled').checked = true;
-  document.getElementById('rule-skip-filter').checked = false;
+  document.getElementById('rule-skip-web').checked = false;
+  document.getElementById('rule-skip-app').checked = false;
   document.getElementById('modal-rule-title').textContent = 'Add Firewall Rule';
 }
 
@@ -243,7 +248,8 @@ function editRule(r) {
   document.getElementById('rule-remote-port').value = r.remote_port || '';
   document.getElementById('rule-priority').value = r.priority;
   document.getElementById('rule-enabled').checked = !!r.enabled;
-  document.getElementById('rule-skip-filter').checked = !!r.skip_filter;
+  document.getElementById('rule-skip-web').checked = !!r.skip_web;
+  document.getElementById('rule-skip-app').checked = !!r.skip_app;
   document.getElementById('rule-desc').value = r.description || '';
   document.getElementById('rule-schedule').value = r.schedule || '';
   document.getElementById('rule-in-iface').value = r.in_iface || '';

@@ -1,10 +1,15 @@
-"""Leave one device out of Web Filter and Application Control.
+"""Leave one device out of Web Filter, Application Control, or both.
 
-A firewall rule names the device in Local IP and turns the exception on.
-That source is not sent through the filtered DNS resolver, and Application
-Control returns its packets. HTTPS inspection is a separate policy and stays.
+A firewall rule names the device in Local IP. The two boxes are independent.
+HTTPS inspection is a separate policy and stays on either way.
+
+Web Filter off, Application Control on: category blocks are skipped, and DNS
+from that device still hits the application names. Application Control off:
+the app chain returns the device, and its DNS still hits the web categories.
 """
 import ipaddress
+import os
+import signal
 from datetime import datetime
 
 from core.platform import IS_LINUX, run
@@ -13,7 +18,10 @@ from db import database
 COMMENT = "fguard_svc_bypass"
 BYPASS_FILE = "/etc/fguard/service-bypass.txt"
 OPEN_DNS = "1.1.1.1"
+APP_DNS_PORT = 5353
+WEB_DNS_PORT = 5354
 MAX_SOURCES = 32
+_PRIVATE = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 
 
 def normalize_source(value):
@@ -34,9 +42,23 @@ def normalize_source(value):
     return str(address)
 
 
+def exception_flags(rule):
+    """Web Filter and Application Control are chosen separately.
+
+    An older rule that only has skip_filter set drops both.
+    """
+    has_split = "skip_web" in (rule or {}) or "skip_app" in (rule or {})
+    web = int((rule or {}).get("skip_web") or 0) == 1
+    app = int((rule or {}).get("skip_app") or 0) == 1
+    if not has_split and int((rule or {}).get("skip_filter") or 0) == 1:
+        return True, True
+    return web, app
+
+
 def check_bypass_rule(rule, aliases=None, groups_on=False):
     """Reject an exception that would match every client or no client."""
-    if int(rule.get("skip_filter") or 0) != 1:
+    web, app = exception_flags(rule)
+    if not web and not app:
         return
     if (rule.get("action") or "") != "ALLOW":
         raise ValueError("The exception has to be an ALLOW rule")
@@ -65,15 +87,18 @@ def _usable(value):
         raise
 
 
-def bypass_sources(rules, aliases=None, groups_on=False, moment=None):
-    """Enabled ALLOW rules that name a device and turn the exception on."""
+def bypass_sources(rules, aliases=None, groups_on=False, moment=None, kind="web"):
+    """Enabled ALLOW rules that name a device and turn that one exception on."""
     found = []
     seen = set()
     moment = moment or datetime.now()
     for rule in rules or []:
         if int(rule.get("enabled") if rule.get("enabled") is not None else 0) != 1:
             continue
-        if int(rule.get("skip_filter") or 0) != 1:
+        web, app = exception_flags(rule)
+        if kind == "app" and not app:
+            continue
+        if kind != "app" and not web:
             continue
         if (rule.get("action") or "") != "ALLOW":
             continue
@@ -105,14 +130,48 @@ def bypass_sources(rules, aliases=None, groups_on=False, moment=None):
     return found
 
 
-def dns_bypass_rules(addresses):
-    """DNS aimed at the firewall goes to a public resolver. Other DNS is left alone.
+def split_sources(web, app):
+    """Devices out of one service, and devices out of both."""
+    web_set = set(web or [])
+    app_set = set(app or [])
+    return (
+        [item for item in web or [] if item not in app_set],
+        [item for item in app or [] if item not in web_set],
+        [item for item in web or [] if item in app_set],
+    )
 
-    The list is top to bottom. A later insert at position 1 reverses it.
-    """
+
+def _private_returns(address, proto):
+    """Leave DNS aimed at another internal server on that server."""
+    rules = []
+    for net in _PRIVATE:
+        rules.append([
+            "-s", address, "-d", net, "-p", proto, "--dport", "53",
+            "-m", "addrtype", "!", "--dst-type", "LOCAL",
+            "-m", "comment", "--comment", COMMENT, "-j", "RETURN",
+        ])
+    return rules
+
+
+def _redirect_rules(addresses, port):
     rules = []
     for address in addresses or []:
         for proto in ("udp", "tcp"):
+            rules.extend(_private_returns(address, proto))
+            rules.append([
+                "-s", address, "-p", proto, "--dport", "53",
+                "-m", "comment", "--comment", COMMENT,
+                "-j", "REDIRECT", "--to-ports", str(port),
+            ])
+    return rules
+
+
+def _open_rules(addresses):
+    """Both services off: the firewall resolver is not used."""
+    rules = []
+    for address in addresses or []:
+        for proto in ("udp", "tcp"):
+            rules.extend(_private_returns(address, proto))
             rules.append([
                 "-s", address, "-p", proto, "--dport", "53",
                 "-m", "addrtype", "--dst-type", "LOCAL",
@@ -121,10 +180,22 @@ def dns_bypass_rules(addresses):
             ])
             rules.append([
                 "-s", address, "-p", proto, "--dport", "53",
-                "-m", "comment", "--comment", COMMENT,
-                "-j", "RETURN",
+                "-m", "comment", "--comment", COMMENT, "-j", "RETURN",
             ])
     return rules
+
+
+def dns_bypass_rules(web_only, app_only, both):
+    """Top to bottom. A later insert at position 1 reverses the list.
+
+    Web Filter off keeps the application DNS port. Application Control off
+    keeps the web category DNS port.
+    """
+    return (
+        _redirect_rules(web_only, APP_DNS_PORT)
+        + _redirect_rules(app_only, WEB_DNS_PORT)
+        + _open_rules(both)
+    )
 
 
 def app_bypass_rules(addresses):
@@ -140,7 +211,7 @@ def app_bypass_rules(addresses):
 
 
 def bypass_file_body(addresses):
-    lines = ["# Devices left out of Web Filter and Application Control"]
+    lines = ["# Devices left out of Web Filter"]
     lines.extend(addresses or [])
     return "\n".join(lines) + "\n"
 
@@ -148,7 +219,12 @@ def bypass_file_body(addresses):
 def current_sources():
     from core.parity import groups_enabled
     aliases = database.alias_map() if groups_enabled() else {}
-    return bypass_sources(database.get_rules(), aliases, groups_enabled())
+    rules = database.get_rules()
+    groups_on = groups_enabled()
+    return (
+        bypass_sources(rules, aliases, groups_on, kind="web"),
+        bypass_sources(rules, aliases, groups_on, kind="app"),
+    )
 
 
 def _drop_comment(table):
@@ -174,7 +250,6 @@ def _drop_comment(table):
 
 
 def _write_file(addresses):
-    import os
     try:
         os.makedirs(os.path.dirname(BYPASS_FILE), exist_ok=True)
         with open(BYPASS_FILE, "w", encoding="utf-8") as handle:
@@ -184,18 +259,107 @@ def _write_file(addresses):
     return True
 
 
+def _resolver_paths(name):
+    return ("/etc/fguard/dns-%s.conf" % name, "/run/fguard-dns-%s.pid" % name)
+
+
+def _resolver_running(pidfile):
+    try:
+        pid = int(open(pidfile, encoding="utf-8").read().strip())
+    except (OSError, ValueError):
+        return 0
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return 0
+    return pid
+
+
+def _stop_resolver(name):
+    _conf, pidfile = _resolver_paths(name)
+    pid = _resolver_running(pidfile)
+    if pid:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    try:
+        os.remove(pidfile)
+    except OSError:
+        pass
+    return False
+
+
+def _resolver_body(port, include_path):
+    lines = [
+        "port=%d" % int(port),
+        "listen-address=0.0.0.0",
+        "bind-interfaces",
+        "no-resolv",
+        "no-hosts",
+        "domain-needed",
+        "bogus-priv",
+        "server=%s" % OPEN_DNS,
+    ]
+    if include_path and os.path.isfile(include_path):
+        lines.append("conf-file=%s" % include_path)
+    return "\n".join(lines) + "\n"
+
+
+def _sync_resolver(name, port, include_path):
+    """One extra resolver that keeps a single list. False when it did not start."""
+    if not IS_LINUX:
+        return False
+    conf, pidfile = _resolver_paths(name)
+    body = _resolver_body(port, include_path)
+    try:
+        os.makedirs(os.path.dirname(conf), exist_ok=True)
+        current = ""
+        if os.path.isfile(conf):
+            with open(conf, encoding="utf-8") as handle:
+                current = handle.read()
+        if current != body or not _resolver_running(pidfile):
+            _stop_resolver(name)
+            with open(conf, "w", encoding="utf-8") as handle:
+                handle.write(body)
+            ok, _out, _err = run(["dnsmasq", "--conf-file", conf, "--pid-file", pidfile])
+            if not ok:
+                return False
+    except OSError:
+        return False
+    return bool(_resolver_running(pidfile))
+
+
+def _list_paths():
+    from core.app_control import APPBLOCK_DNSMASQ
+    from core.web_filter import DNSMASQ_FILTER
+    return DNSMASQ_FILTER, APPBLOCK_DNSMASQ
+
+
 def apply():
     """Install the exception. Safe to call after the filter or the app chain is rebuilt."""
-    addresses = current_sources()
-    _write_file(addresses)
+    web, app = current_sources()
+    web_only, app_only, both = split_sources(web, app)
+    _write_file(web)
     if not IS_LINUX:
         return True, "Stored"
+    web_file, app_file = _list_paths()
+    if web_only:
+        if not _sync_resolver("app", APP_DNS_PORT, app_file):
+            web_only = []
+    else:
+        _stop_resolver("app")
+    if app_only:
+        if not _sync_resolver("web", WEB_DNS_PORT, web_file):
+            app_only = []
+    else:
+        _stop_resolver("web")
     _drop_comment("nat")
     _drop_comment("filter")
-    for rule in reversed(dns_bypass_rules(addresses)):
+    for rule in reversed(dns_bypass_rules(web_only, app_only, both)):
         run(["iptables", "-t", "nat", "-I", "PREROUTING", "1"] + rule)
     ok, _, _ = run(["iptables", "-L", "FGUARD_APPBLK", "-n"])
     if ok:
-        for rule in reversed(app_bypass_rules(addresses)):
+        for rule in reversed(app_bypass_rules(app_only + both)):
             run(["iptables", "-I", "FGUARD_APPBLK", "1"] + rule)
-    return True, "%d device(s) left out of Web Filter and Application Control" % len(addresses)
+    return True, "%d device(s) out of Web Filter, %d out of Application Control" % (len(web), len(app))

@@ -59,8 +59,10 @@ class RuleDialog(QDialog):
 
         self.enabled_check = QCheckBox("Enabled")
         self.enabled_check.setChecked(bool(self.rule["enabled"]) if self.rule else True)
-        self.skip_filter = QCheckBox("Exclude from Web Filter and Application Control")
-        self.skip_filter.setChecked(bool(self.rule.get("skip_filter")) if self.rule else False)
+        self.skip_web = QCheckBox("Exclude from Web Filter")
+        self.skip_web.setChecked(bool(self.rule.get("skip_web")) if self.rule else False)
+        self.skip_app = QCheckBox("Exclude from Application Control")
+        self.skip_app.setChecked(bool(self.rule.get("skip_app")) if self.rule else False)
 
         self.desc_edit = QTextEdit(self.rule.get("description", "") if self.rule else "")
         self.desc_edit.setMaximumHeight(60)
@@ -76,7 +78,8 @@ class RuleDialog(QDialog):
         layout.addRow("Remote Port", self.remote_port)
         layout.addRow("Priority", self.priority_spin)
         layout.addRow("", self.enabled_check)
-        layout.addRow("", self.skip_filter)
+        layout.addRow("", self.skip_web)
+        layout.addRow("", self.skip_app)
         layout.addRow("Description", self.desc_edit)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
@@ -109,7 +112,8 @@ class RuleDialog(QDialog):
             "remote_port": self.remote_port.text().strip(),
             "priority": self.priority_spin.value(),
             "enabled": 1 if self.enabled_check.isChecked() else 0,
-            "skip_filter": 1 if self.skip_filter.isChecked() else 0,
+            "skip_web": 1 if self.skip_web.isChecked() else 0,
+            "skip_app": 1 if self.skip_app.isChecked() else 0,
             "description": self.desc_edit.toPlainText().strip(),
         }
 
