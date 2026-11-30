@@ -278,6 +278,30 @@ def render_proto_rules():
     return "\n".join(lines)
 
 
+_SERIOUS_CLASS = {
+    "trojan-activity",
+    "web-application-attack",
+    "attempted-admin",
+    "successful-admin",
+    "attempted-user",
+    "successful-user",
+    "shellcode-detect",
+    "exploit-kit",
+    "targeted-activity",
+    "misc-attack",
+}
+
+
+def rule_is_serious(line):
+    """Malware and exploit rules. Policy and reconnaissance stay as alerts."""
+    text = str(line or "")
+    lowered = text.lower()
+    if "signature_severity critical" in lowered or "signature_severity major" in lowered:
+        return True
+    match = re.search(r"classtype\s*:\s*([a-z0-9-]+)", lowered)
+    return bool(match and match.group(1) in _SERIOUS_CLASS)
+
+
 def rewrite_signatures(text, mode, disabled_sids):
     disabled = {int(sid) for sid in (disabled_sids or [])}
     mode = (mode or "").strip().lower()
@@ -288,8 +312,12 @@ def rewrite_signatures(text, mode, disabled_sids):
         if sid is not None and sid in disabled:
             lines.append("# disabled sid %s" % sid)
             continue
-        if mode in ("alert", "drop") and line.startswith(("alert ", "drop ", "reject ")):
-            line = re.sub(r"^(alert|drop|reject)\b", mode, line, count=1)
+        if line.startswith(("alert ", "drop ", "reject ")):
+            if mode in ("alert", "drop"):
+                line = re.sub(r"^(alert|drop|reject)\b", mode, line, count=1)
+            elif mode == "serious":
+                action = "drop" if rule_is_serious(line) else "alert"
+                line = re.sub(r"^(alert|drop|reject)\b", action, line, count=1)
         lines.append(line)
     lines.append("")
     return "\n".join(lines)

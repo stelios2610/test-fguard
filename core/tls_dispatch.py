@@ -272,6 +272,186 @@ def original_destination(sock):
     return socket.inet_ntoa(raw_ip), port
 
 
+MAX_SCAN_BYTES = 20 * 1024 * 1024
+_FILE_TYPES = {
+    "application/octet-stream",
+    "application/zip",
+    "application/x-zip-compressed",
+    "application/x-msdownload",
+    "application/x-dosexec",
+    "application/pdf",
+    "application/vnd.ms-cab-compressed",
+    "application/java-archive",
+    "application/x-executable",
+    "application/vnd.android.package-archive",
+    "application/x-msi",
+    "application/vnd.microsoft.portable-executable",
+}
+
+
+def response_is_file(header):
+    """True when the response is a download ClamAV should see before the browser does."""
+    text = bytes(header or b"").decode("iso-8859-1", errors="replace")
+    lowered = text.lower()
+    for line in lowered.split("\r\n"):
+        if line.startswith("content-disposition:") and "attachment" in line:
+            return True
+        if line.startswith("content-type:"):
+            kind = line.split(":", 1)[1].split(";", 1)[0].strip()
+            if kind in _FILE_TYPES:
+                return True
+    return False
+
+
+def content_length_of(header):
+    text = bytes(header or b"").decode("iso-8859-1", errors="replace")
+    for line in text.split("\r\n"):
+        if line.lower().startswith("content-length:"):
+            try:
+                return max(0, int(line.split(":", 1)[1].strip()))
+            except ValueError:
+                return None
+    return None
+
+
+def transfer_is_chunked(header):
+    text = bytes(header or b"").decode("iso-8859-1", errors="replace").lower()
+    for line in text.split("\r\n"):
+        if line.startswith("transfer-encoding:") and "chunked" in line:
+            return True
+    return False
+
+
+def chunked_raw_end(data):
+    """Byte offset just past a complete chunked body, or None."""
+    blob = bytes(data or b"")
+    pos = 0
+    while True:
+        end = blob.find(b"\r\n", pos)
+        if end < 0:
+            return None
+        size_text = blob[pos:end].split(b";", 1)[0].strip()
+        try:
+            size = int(size_text, 16)
+        except ValueError:
+            return None
+        pos = end + 2
+        if size == 0:
+            trailer = blob.find(b"\r\n", pos)
+            if trailer < 0:
+                return None
+            return trailer + 2
+        if pos + size + 2 > len(blob):
+            return None
+        pos += size + 2
+
+
+def header_with_length(header, length):
+    """Replace a chunked header with a length the browser can read after we buffer the file."""
+    lines = []
+    for line in bytes(header or b"").split(b"\r\n"):
+        low = line.lower()
+        if low.startswith(b"transfer-encoding:") or low.startswith(b"content-length:"):
+            continue
+        if line:
+            lines.append(line)
+    lines.append(b"Content-Length: %d" % int(length))
+    return b"\r\n".join(lines)
+
+
+def decode_chunked(data):
+    """Return the decoded body once every chunk has arrived, or None."""
+    blob = bytes(data or b"")
+    body = b""
+    pos = 0
+    while True:
+        end = blob.find(b"\r\n", pos)
+        if end < 0:
+            return None
+        size_text = blob[pos:end].split(b";", 1)[0].strip()
+        try:
+            size = int(size_text, 16)
+        except ValueError:
+            return None
+        pos = end + 2
+        if size == 0:
+            return body
+        if pos + size + 2 > len(blob):
+            return None
+        body += blob[pos:pos + size]
+        pos += size + 2
+
+
+def read_http_body(header, first, read_more, limit=MAX_SCAN_BYTES):
+    """Collect one response body. Raise OverflowError when it is too large to hold."""
+    length = content_length_of(header)
+    if length is not None:
+        if length > limit:
+            raise OverflowError
+        buf = bytearray(first or b"")
+        while len(buf) < length:
+            chunk = read_more()
+            if not chunk:
+                break
+            buf += chunk
+        return bytes(buf[:length]), bytes(buf[length:])
+    if transfer_is_chunked(header):
+        buf = bytearray(first or b"")
+        while True:
+            if len(buf) > limit + 64:
+                raise OverflowError
+            body = decode_chunked(buf)
+            if body is not None:
+                if len(body) > limit:
+                    raise OverflowError
+                return body, b""
+            chunk = read_more()
+            if not chunk:
+                return bytes(buf), b""
+            buf += chunk
+    buf = bytearray(first or b"")
+    while len(buf) <= limit:
+        chunk = read_more()
+        if not chunk:
+            return bytes(buf), b""
+        buf += chunk
+    raise OverflowError
+
+
+def file_block_response(threat):
+    """Page shown instead of a downloaded file ClamAV rejected."""
+    safe = (
+        str(threat or "malware")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+    body = (
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Blocked</title></head>"
+        "<body><h1>Το αρχείο κόπηκε από το antivirus.</h1><p>%s</p></body></html>"
+        % safe
+    ).encode("utf-8")
+    header = (
+        "HTTP/1.1 403 Forbidden\r\n"
+        "Content-Type: text/html; charset=utf-8\r\n"
+        "Content-Length: %d\r\n"
+        "Connection: close\r\n\r\n" % len(body)
+    ).encode("ascii")
+    return header + body
+
+
+def scan_download(body):
+    """Empty when ClamAV is absent or the file is clean. A threat name blocks it."""
+    try:
+        from core.gateway_av import is_clamav_available, scan_bytes
+        if not is_clamav_available():
+            return ""
+        clean, threat = scan_bytes(body or b"", "download.bin")
+        return "" if clean else (threat or "malware")
+    except Exception:
+        return ""
+
+
 def _relay(left, right):
     pair = [left, right]
     try:
@@ -394,7 +574,86 @@ def _send_block_page(wrapped, host):
         pass
 
 
-def handle_client(client, ca_key, ca_cert):
+def _copy_bytes(source, target):
+    try:
+        while True:
+            chunk = source.recv(16384)
+            if not chunk:
+                break
+            target.sendall(chunk)
+    except Exception:
+        return
+
+
+def _relay_scanned(client, upstream, scanner):
+    """Forward the page, and hold a download until ClamAV has seen it."""
+    threading.Thread(target=_copy_bytes, args=(client, upstream), daemon=True).start()
+    try:
+        pending = b""
+        while True:
+            while b"\r\n\r\n" not in pending:
+                chunk = upstream.recv(16384)
+                if not chunk:
+                    if pending:
+                        client.sendall(pending)
+                    return
+                pending += chunk
+                if len(pending) > 1024 * 1024 and b"\r\n\r\n" not in pending:
+                    client.sendall(pending)
+                    _copy_bytes(upstream, client)
+                    return
+            header, rest = pending.split(b"\r\n\r\n", 1)
+            if not response_is_file(header):
+                client.sendall(header + b"\r\n\r\n")
+                length = content_length_of(header)
+                if length is None and not transfer_is_chunked(header):
+                    if rest:
+                        client.sendall(rest)
+                    _copy_bytes(upstream, client)
+                    return
+                if length is not None:
+                    buf = bytearray(rest)
+                    while len(buf) < length:
+                        chunk = upstream.recv(16384)
+                        if not chunk:
+                            break
+                        buf += chunk
+                    client.sendall(buf[:length])
+                    pending = bytes(buf[length:])
+                    continue
+                raw = bytearray(rest)
+                end = chunked_raw_end(raw)
+                while end is None:
+                    chunk = upstream.recv(16384)
+                    if not chunk:
+                        client.sendall(raw)
+                        return
+                    raw += chunk
+                    end = chunked_raw_end(raw)
+                client.sendall(raw[:end])
+                pending = bytes(raw[end:])
+                continue
+            try:
+                body, pending = read_http_body(header, rest, lambda: upstream.recv(16384))
+            except OverflowError:
+                client.sendall(header + b"\r\n\r\n" + rest)
+                _copy_bytes(upstream, client)
+                return
+            threat = ""
+            try:
+                threat = scanner(body) if scanner else ""
+            except Exception:
+                threat = ""
+            if threat:
+                client.sendall(file_block_response(threat))
+                return
+            outgoing = header_with_length(header, len(body)) if transfer_is_chunked(header) else header
+            client.sendall(outgoing + b"\r\n\r\n" + body)
+    except Exception:
+        return
+
+
+def handle_client(client, ca_key, ca_cert, scan_downloads=False, scanner=None):
     """One redirected connection. An inspected site never falls back to the real certificate."""
     try:
         dest = original_destination(client)
@@ -430,7 +689,10 @@ def handle_client(client, ca_key, ca_cert):
             return
         upstream.settimeout(None)
         wrapped.settimeout(None)
-        _relay(wrapped, upstream)
+        if scan_downloads:
+            _relay_scanned(wrapped, upstream, scanner or scan_download)
+        else:
+            _relay(wrapped, upstream)
     except Exception:
         try:
             client.close()
@@ -438,7 +700,7 @@ def handle_client(client, ca_key, ca_cert):
             pass
 
 
-def serve(port, ca_key, ca_cert):
+def serve(port, ca_key, ca_cert, scan_downloads=False):
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(("0.0.0.0", int(port)))
@@ -446,7 +708,9 @@ def serve(port, ca_key, ca_cert):
     while True:
         client, _addr = listener.accept()
         threading.Thread(
-            target=handle_client, args=(client, ca_key, ca_cert), daemon=True,
+            target=handle_client,
+            args=(client, ca_key, ca_cert, scan_downloads),
+            daemon=True,
         ).start()
 
 
@@ -455,8 +719,9 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=8443)
     parser.add_argument("--ca-key", required=True)
     parser.add_argument("--ca-cert", required=True)
+    parser.add_argument("--scan-downloads", action="store_true")
     args = parser.parse_args(argv)
-    serve(args.port, args.ca_key, args.ca_cert)
+    serve(args.port, args.ca_key, args.ca_cert, scan_downloads=args.scan_downloads)
 
 
 if __name__ == "__main__":

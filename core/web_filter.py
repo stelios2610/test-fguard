@@ -50,6 +50,10 @@ BUILTIN_CATEGORIES = {
         "torproject.org", "proxyfree.com", "proxysite.com",
         "hide.me", "tunnelbear.com", "protonvpn.com",
     ],
+    "Peer-to-peer": [
+        "thepiratebay.org", "1337x.to", "rarbg.to", "nyaa.si",
+        "torrentz2.eu", "limetorrents.info",
+    ],
     "Hacking": [
         "exploitdb.com", "hackforums.net", "nulled.to",
         "crackingking.com", "hackthissite.org",
