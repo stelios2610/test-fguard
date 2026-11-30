@@ -53,6 +53,14 @@ def test_lists_graphs_and_protocol_names():
     )
     assert "# disabled sid 5" in text
     assert text.splitlines()[1].startswith("alert ")
+    serious = rewrite_signatures(
+        'alert tcp any any -> any any (msg:"trojan"; classtype:trojan-activity; sid:1; rev:1;)\n'
+        'alert tcp any any -> any any (msg:"policy"; classtype:policy-violation; sid:2; rev:1;)',
+        "serious",
+        [],
+    )
+    assert serious.splitlines()[0].startswith("drop ")
+    assert serious.splitlines()[1].startswith("alert ")
     proto = render_proto_rules()
     assert "alert tls" in proto and "drop " not in proto
     assert top_talkers([{"src_ip": "10.0.0.2"}, {"src_ip": "10.0.0.2"}, {"src_ip": "10.0.0.3"}])[0]["ip"] == "10.0.0.2"

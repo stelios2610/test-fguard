@@ -22,7 +22,7 @@
     </div>
     <div>
       <div class="card-title">URL categories</div>
-      <p class="text-muted">Malware, phishing, adult, and gambling, but only for the categories still enabled in Web Filter. A category turned off there, or a domain set to ALLOW, stays open. With HTTPS inspection on, a blocked name is not opened after the firewall certificate.</p>
+      <p class="text-muted">Malware, phishing, adult, gambling, social, anonymizers, and peer-to-peer, but only for the categories still enabled in Web Filter. A category turned off there, or a domain set to ALLOW, stays open. With HTTPS inspection on, a blocked name is not opened after the firewall certificate.</p>
       <button class="btn btn-success" onclick="setCategories(true)">Download and enable</button>
       <button class="btn btn-secondary" onclick="setCategories(false)">Disable</button>
       <div class="text-muted" style="margin-top:8px">Status: {{ 'on' if traffic.categories_enabled else 'off' }}</div>
@@ -79,7 +79,7 @@
     </div>
     <div>
       <div class="card-title">Antivirus on decrypted HTTPS</div>
-      <p class="text-muted">ClamAV scans files from decrypted HTTPS. Needs HTTPS inspection.</p>
+      <p class="text-muted">ClamAV scans a downloaded file after HTTPS inspection, before the browser saves it. A file over 20 MB is not held. Needs HTTPS inspection.</p>
       <button class="btn btn-success" onclick="setFlag('/api/traffic/av-decrypt', true)">Enable</button>
       <button class="btn btn-secondary" onclick="setFlag('/api/traffic/av-decrypt', false)">Disable</button>
       <div class="text-muted" style="margin-top:8px">Status: {{ 'on' if traffic.av_decrypt_enabled else 'off' }}</div>
@@ -105,7 +105,7 @@
     </div>
     <div>
       <div class="card-title">Signature mode</div>
-      <p class="text-muted">Alert only records. Drop blocks. A sid can be disabled. Auto-update runs only after you turn it on and signatures are already installed.</p>
+      <p class="text-muted">Serious malware and exploit rules drop. The rest only record. Choose alert or drop here to cover every rule. A sid can be disabled. If Suricata stops, traffic continues.</p>
       <select class="form-control" id="sig-mode"><option value="alert" selected>alert</option><option value="drop">drop</option></select>
       <input class="form-control" id="sig-sid" placeholder="sid to disable">
       <button class="btn btn-success" onclick="setSigMode(true)">Enable mode</button>

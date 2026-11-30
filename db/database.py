@@ -737,6 +737,9 @@ def initialize():
                 "Social Media", "Streaming", "Gaming", "Ads & Tracking",
                 "Anonymizers", "Hacking", "Custom"]:
         c.execute("INSERT OR IGNORE INTO web_categories (name) VALUES (?)", (cat,))
+    c.execute(
+        "INSERT OR IGNORE INTO web_categories (name, enabled) VALUES ('Peer-to-peer', 0)"
+    )
 
     # ── Default DNS row ───────────────────────────────────────────────────────
     c.execute("INSERT OR IGNORE INTO dns_settings (id, updated_at) VALUES (1, ?)",

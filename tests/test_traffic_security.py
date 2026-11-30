@@ -173,6 +173,9 @@ def test_private_networks_and_rdp_stay_off_the_queue():
     assert redirect[0][-1] == "8443"
     assert guest_dns_rules(["192.168.20.0/24"])[0][-1] == "1.1.1.1:53"
     assert feed_kept("Gambling", {"Gambling": 0}) is False
+    assert feed_kept("Social", {"Social Media": 1}) is True
+    assert feed_kept("Proxy", {"Anonymizers": 0}) is False
+    assert feed_kept("Peer", {"Peer-to-peer": 0}) is False
     assert feed_kept("Malware", {"Malware": 1}) is True
     assert domain_left_open("www.youtube.com", ["youtube.com"])
     assert domain_left_open("wikipedia.org", ["youtube.com"]) is False
@@ -246,6 +249,47 @@ def test_fortigate_policy_inspects_only_public_names():
     assert parse_sni(late_record[:1200]) == ""
     assert client_hello_ready(late_record)
     assert parse_sni(late_record) == "news.example"
+
+
+def test_downloaded_file_is_scanned_before_it_is_saved():
+    from core.tls_dispatch import _relay_scanned
+
+    class Pipe:
+        def __init__(self, data=b""):
+            self.inbox = data
+            self.sent = b""
+
+        def recv(self, size):
+            part = self.inbox[:size]
+            self.inbox = self.inbox[size:]
+            return part
+
+        def sendall(self, data):
+            self.sent += data
+
+    page = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nhello"
+    upstream = Pipe(page)
+    client = Pipe()
+    seen = []
+    _relay_scanned(client, upstream, lambda body: seen.append(body) or "")
+    assert client.sent.endswith(b"hello")
+    assert seen == []
+    payload = b"MZ-fake"
+    upstream = Pipe(
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+        b"Content-Length: 7\r\n\r\n" + payload
+    )
+    client = Pipe()
+    _relay_scanned(client, upstream, lambda body: "Eicar-Test" if body == payload else "")
+    assert b"antivirus" in client.sent
+    assert payload not in client.sent
+    upstream = Pipe(
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\n"
+        b"Content-Length: 7\r\n\r\n" + payload
+    )
+    client = Pipe()
+    _relay_scanned(client, upstream, lambda body: "")
+    assert client.sent.endswith(payload)
 
 
 def test_category_feed_keeps_normal_names():

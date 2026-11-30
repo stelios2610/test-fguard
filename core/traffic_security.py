@@ -40,6 +40,9 @@ CATEGORY_FEEDS = {
     "Phishing": "https://raw.githubusercontent.com/blocklistproject/Lists/master/phishing.txt",
     "Adult": "https://raw.githubusercontent.com/blocklistproject/Lists/master/porn.txt",
     "Gambling": "https://raw.githubusercontent.com/blocklistproject/Lists/master/gambling.txt",
+    "Social": "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/social/hosts",
+    "Proxy": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/doh-vpn-proxy-bypass.txt",
+    "Peer": "https://raw.githubusercontent.com/blocklistproject/Lists/master/torrent.txt",
 }
 # Same names as the web blocker categories. A category left off there stays open here.
 FEED_CATEGORY = {
@@ -47,6 +50,9 @@ FEED_CATEGORY = {
     "Phishing": "Phishing",
     "Adult": "Adult Content",
     "Gambling": "Gambling",
+    "Social": "Social Media",
+    "Proxy": "Anonymizers",
+    "Peer": "Peer-to-peer",
 }
 
 TLS_BYPASS = (
@@ -804,12 +810,15 @@ def inspection_command(plan):
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     venv = os.path.join(root, "venv", "bin", "python")
     python = venv if os.path.isfile(venv) else "python3"
-    return [
+    command = [
         python, "-m", "core.tls_dispatch",
         "--port", str(plan["listen_port"]),
         "--ca-key", plan["ca_key"],
         "--ca-cert", plan["ca_cert"],
-    ], root
+    ]
+    if plan.get("scan_downloads"):
+        command.append("--scan-downloads")
+    return command, root
 
 
 def sslsplit_command(plan):
@@ -1468,6 +1477,7 @@ def enable_tls(confirmed, lan_iface):
     ifaces = inspection_ifaces(lan_iface, vlans)
     if not ifaces:
         return False, "Set the LAN interface first"
+    plan["scan_downloads"] = True
     if database.get_setting("traffic_av_decrypt_enabled", "0") == "1":
         os.makedirs(TLS_CONTENT, exist_ok=True)
         plan["content_log"] = TLS_CONTENT
@@ -1563,13 +1573,13 @@ def _scan_decrypted_files():
 
 
 def signature_action():
-    """Alert unless an administrator explicitly chose drop."""
+    """Drop a serious rule. An explicit alert or drop choice covers every rule."""
     from core.parity import signature_mode_enabled
     from db import database
     chosen = (database.get_setting("traffic_sig_mode", "") or "").strip().lower()
-    if signature_mode_enabled() and chosen == "drop":
-        return "drop"
-    return "alert"
+    if signature_mode_enabled() and chosen in ("drop", "alert"):
+        return chosen
+    return "serious"
 
 
 def install_signatures(blob):
@@ -1814,10 +1824,11 @@ def _optional_loop():
 
 
 def relax_installed_signatures():
-    """Turn installed drop rules into alerts unless drop was chosen on purpose."""
+    """Apply the chosen signature action. Serious rules drop unless alert was chosen."""
     from core.parity import rewrite_signatures
     from db import database
-    if signature_action() == "drop" or not os.path.isfile(SIGNATURE_RULES):
+    action = signature_action()
+    if action == "drop" or not os.path.isfile(SIGNATURE_RULES):
         return False
     with open(SIGNATURE_RULES, encoding="utf-8", errors="ignore") as handle:
         text = handle.read()
@@ -1825,7 +1836,7 @@ def relax_installed_signatures():
         disabled = [row["sid"] for row in database.list_signature_overrides() if row["mode"] == "disable"]
     except Exception:
         disabled = []
-    rewritten = rewrite_signatures(text, "alert", disabled)
+    rewritten = rewrite_signatures(text, action, disabled)
     if rewritten == text:
         return False
     with open(SIGNATURE_RULES, "w", encoding="utf-8") as handle:
