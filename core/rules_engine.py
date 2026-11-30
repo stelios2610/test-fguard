@@ -333,6 +333,9 @@ def forward_policy_args(wan, outgoing_enabled):
         ["-A", "FGUARD_POLICY", "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"],
         ["-A", "FGUARD_POLICY", "-m", "conntrack", "--ctstate", "DNAT", "-j", "ACCEPT"],
     ]
+    for iface in ("tun+", "wg+"):
+        rules.append(["-A", "FGUARD_POLICY", "-i", iface, "-j", "ACCEPT"])
+        rules.append(["-A", "FGUARD_POLICY", "-o", iface, "-j", "ACCEPT"])
     if outgoing_enabled:
         for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"):
             rules.append([

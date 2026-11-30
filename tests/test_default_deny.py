@@ -70,6 +70,8 @@ def test_outgoing_policy_allows_private_networks_then_drops():
     flat = [" ".join(rule) for rule in enabled]
     assert flat[0].endswith("ESTABLISHED,RELATED -j ACCEPT")
     assert "DNAT -j ACCEPT" in flat[1]
+    assert any(rule.endswith("-i tun+ -j ACCEPT") for rule in flat)
+    assert any(rule.endswith("-o wg+ -j ACCEPT") for rule in flat)
     assert any("fguard_outgoing" in rule and "-s 10.0.0.0/8" in rule and "-o eth0" in rule for rule in flat)
     assert flat[-1].endswith("fguard_unhandled -j DROP")
     disabled = [" ".join(rule) for rule in forward_policy_args("eth0", False)]
