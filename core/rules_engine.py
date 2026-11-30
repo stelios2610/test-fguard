@@ -515,6 +515,11 @@ def sync_all_rules():
         for rule in deny:
             ok, msg = _append_rule(rule)
             results.append((rule["name"], ok, msg))
+    try:
+        from core.service_bypass import apply as apply_service_bypass
+        apply_service_bypass()
+    except Exception:
+        pass
     return results
 
 

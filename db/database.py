@@ -33,7 +33,10 @@ def initialize():
             enabled INTEGER NOT NULL DEFAULT 1,
             priority INTEGER NOT NULL DEFAULT 100,
             created_at TEXT NOT NULL,
-            description TEXT DEFAULT ''
+            description TEXT DEFAULT '',
+            skip_filter INTEGER NOT NULL DEFAULT 0,
+            skip_web INTEGER NOT NULL DEFAULT 0,
+            skip_app INTEGER NOT NULL DEFAULT 0
         )
     """)
 
@@ -600,11 +603,21 @@ def initialize():
         ("schedule", "TEXT DEFAULT ''"),
         ("in_iface", "TEXT DEFAULT ''"),
         ("out_iface", "TEXT DEFAULT ''"),
+        ("skip_filter", "INTEGER NOT NULL DEFAULT 0"),
+        ("skip_web", "INTEGER NOT NULL DEFAULT 0"),
+        ("skip_app", "INTEGER NOT NULL DEFAULT 0"),
     ):
         try:
             c.execute("ALTER TABLE rules ADD COLUMN %s %s" % (_col, _typedef))
         except Exception:
             pass
+    try:
+        c.execute(
+            "UPDATE rules SET skip_web = 1, skip_app = 1, skip_filter = 0 "
+            "WHERE skip_filter = 1"
+        )
+    except Exception:
+        pass
 
     c.execute("""
         CREATE TABLE IF NOT EXISTS aliases (
@@ -913,16 +926,20 @@ def get_rules():
 
 def add_rule(name, action, direction, protocol="ANY", local_ip="", remote_ip="",
              local_port="", remote_port="", enabled=1, priority=100, description="",
-             interface="", log_match=0, schedule="", in_iface="", out_iface=""):
+             interface="", log_match=0, schedule="", in_iface="", out_iface="",
+             skip_filter=0, skip_web=0, skip_app=0):
     conn = get_connection()
+    web = 1 if int(skip_web or 0) or int(skip_filter or 0) else 0
+    app = 1 if int(skip_app or 0) or int(skip_filter or 0) else 0
     conn.execute("""
         INSERT INTO rules (name, action, direction, protocol, local_ip, remote_ip,
             local_port, remote_port, interface, log_match, enabled, priority, created_at, description,
-            schedule, in_iface, out_iface)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            schedule, in_iface, out_iface, skip_filter, skip_web, skip_app)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (name, action, direction, protocol, local_ip, remote_ip,
           local_port, remote_port, interface, log_match, enabled, priority,
-          datetime.now().isoformat(), description, schedule or "", in_iface or "", out_iface or ""))
+          datetime.now().isoformat(), description, schedule or "", in_iface or "", out_iface or "",
+          0, web, app))
     conn.commit()
     conn.close()
 
@@ -930,7 +947,8 @@ def add_rule(name, action, direction, protocol="ANY", local_ip="", remote_ip="",
 def update_rule(rule_id, **kwargs):
     allowed = {"name", "action", "direction", "protocol", "local_ip", "remote_ip",
                "local_port", "remote_port", "enabled", "priority", "description",
-               "interface", "log_match", "schedule", "in_iface", "out_iface"}
+               "interface", "log_match", "schedule", "in_iface", "out_iface",
+               "skip_filter", "skip_web", "skip_app"}
     fields = {k: v for k, v in kwargs.items() if k in allowed}
     if not fields:
         return
@@ -1032,8 +1050,8 @@ def replace_synced_policy(document):
         conn.execute("""
             INSERT INTO rules (id, name, action, direction, protocol, local_ip, remote_ip,
                 local_port, remote_port, interface, log_match, enabled, priority, created_at,
-                description, schedule, in_iface, out_iface)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                description, schedule, in_iface, out_iface, skip_filter, skip_web, skip_app)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             rule.get("id"), rule.get("name") or "rule", rule.get("action") or "BLOCK",
             rule.get("direction") or "IN", rule.get("protocol") or "ANY",
@@ -1044,6 +1062,9 @@ def replace_synced_policy(document):
             int(rule.get("priority") or 100), rule.get("created_at") or datetime.now().isoformat(),
             rule.get("description") or "", rule.get("schedule") or "",
             rule.get("in_iface") or "", rule.get("out_iface") or "",
+            0,
+            1 if int(rule.get("skip_web") or 0) or int(rule.get("skip_filter") or 0) else 0,
+            1 if int(rule.get("skip_app") or 0) or int(rule.get("skip_filter") or 0) else 0,
         ))
     conn.execute("DELETE FROM nat_rules")
     for rule in document.get("nat_rules") or []:

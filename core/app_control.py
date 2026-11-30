@@ -433,6 +433,14 @@ def _add_chain_rule(args):
     return run(["iptables", "-A", APPBLOCK_CHAIN] + _without_connbytes(args))[0]
 
 
+def _apply_service_bypass():
+    try:
+        from core.service_bypass import apply as apply_service_bypass
+        apply_service_bypass()
+    except Exception:
+        return
+
+
 def _rebuild_appblock():
     """Rebuild the app chain from the saved switches. Does not turn a new app on."""
     if not IS_LINUX:
@@ -444,10 +452,12 @@ def _rebuild_appblock():
     run(["iptables", "-F", APPBLOCK_CHAIN])
     if not enabled:
         _delete_jumps()
+        _apply_service_bypass()
         return
     for args in chain_rules(enabled):
         _add_chain_rule(args)
     _install_jumps()
+    _apply_service_bypass()
 
 
 def _persist_rules():

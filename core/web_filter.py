@@ -229,6 +229,14 @@ def _get_lan_interfaces():
 WF_CHAIN = "FGUARD_WEBFILTER"
 
 
+def _apply_service_bypass():
+    try:
+        from core.service_bypass import apply as apply_service_bypass
+        apply_service_bypass()
+    except Exception:
+        return
+
+
 def _apply_dns_redirect():
     """Force all DNS queries from LAN clients through local dnsmasq."""
     for iface in _get_lan_interfaces():
@@ -239,6 +247,7 @@ def _apply_dns_redirect():
                 run(["iptables", "-t", "nat", "-A", "PREROUTING",
                      "-i", iface, "-p", proto, "--dport", "53", "-j", "REDIRECT", "--to-port", "53"])
     _apply_forward_bypass_blocks()
+    _apply_service_bypass()
 
 
 def _remove_dns_redirect():
