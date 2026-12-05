@@ -1535,6 +1535,19 @@ async def api_traffic_tls_exclude(request: Request):
     return {"status": "ok", "message": "Saved %d exclusions" % len(addresses), "addresses": addresses}
 
 
+@app.post("/api/traffic/ips-exempt")
+async def api_traffic_ips_exempt(request: Request):
+    _require_license("Traffic IPS")
+    from core import traffic_security
+    data = await request.json()
+    try:
+        ports = traffic_security.parse_ips_exempt_ports(data.get("ports") or "")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    ok, msg = traffic_security.apply_ips_exempt_ports(",".join(str(port) for port in ports))
+    return {"status": "ok" if ok else "error", "message": msg, "ports": ports}
+
+
 @app.post("/api/traffic/signatures")
 async def api_traffic_signatures(request: Request):
     _require_license("Threat signatures")

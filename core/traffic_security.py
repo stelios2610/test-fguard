@@ -741,14 +741,58 @@ def tls_raw_rules(lan_iface):
 # Mail, printing, and RDP. Both directions: the request and the reply.
 _OFFICE_TCP = "25,110,139,143,445,465,515,587,631,993,995,3389,5357,9100"
 _OFFICE_UDP = "137,138,161,3702,3389,5353"
+# iptables -m multiport accepts at most 15 ports in one match.
+_MULTIPORT_MAX = 15
+
+
+def parse_ips_exempt_ports(text):
+    """TCP ports an administrator adds so DNAT services skip IPS and the block list."""
+    ports = []
+    for raw in re.split(r"[\s,;]+", str(text or "").strip()):
+        if not raw:
+            continue
+        if not raw.isdigit():
+            raise ValueError("IPS exempt ports must be numbers from 1 to 65535")
+        port = int(raw)
+        if port < 1 or port > 65535:
+            raise ValueError("IPS exempt ports must be numbers from 1 to 65535")
+        if port not in ports:
+            ports.append(port)
+    return ports
+
+
+def format_port_chunks(ports):
+    cleaned = sorted({int(port) for port in ports})
+    return [
+        ",".join(str(port) for port in cleaned[index:index + _MULTIPORT_MAX])
+        for index in range(0, len(cleaned), _MULTIPORT_MAX)
+    ]
+
+
+def custom_ips_exempt_ports():
+    try:
+        from db import database
+        return parse_ips_exempt_ports(database.get_setting("ips_exempt_tcp", "") or "")
+    except Exception:
+        return []
+
+
+def office_tcp_ports():
+    built_in = [int(port) for port in _OFFICE_TCP.split(",") if port]
+    return sorted(set(built_in + custom_ips_exempt_ports()))
+
+
+def office_udp_ports():
+    return [int(port) for port in _OFFICE_UDP.split(",") if port]
 
 
 def office_port_rules():
-    """Mail, printers, and RDP never enter the queue or the address block."""
+    """Mail, printers, RDP, and saved IPS exempt ports never enter the queue or block list."""
     rules = []
-    for proto, ports in (("tcp", _OFFICE_TCP), ("udp", _OFFICE_UDP)):
-        rules.append(["-p", proto, "-m", "multiport", "--dports", ports, "-j", "RETURN"])
-        rules.append(["-p", proto, "-m", "multiport", "--sports", ports, "-j", "RETURN"])
+    for proto, ports in (("tcp", office_tcp_ports()), ("udp", office_udp_ports())):
+        for chunk in format_port_chunks(ports):
+            rules.append(["-p", proto, "-m", "multiport", "--dports", chunk, "-j", "RETURN"])
+            rules.append(["-p", proto, "-m", "multiport", "--sports", chunk, "-j", "RETURN"])
     return rules
 
 
@@ -761,6 +805,32 @@ def ips_passthrough_rules():
         rules.append(["-o", iface, "-j", "RETURN"])
     rules.extend(office_port_rules())
     return rules
+
+
+def apply_ips_exempt_ports(text):
+    """Save custom TCP ports and rebuild IPS / block passthrough while those services are on."""
+    from db import database
+    ports = parse_ips_exempt_ports(text)
+    database.set_setting("ips_exempt_tcp", ",".join(str(port) for port in ports))
+    if not IS_LINUX or not is_root():
+        return True, "Saved %d IPS exempt ports" % len(ports)
+    if database.get_setting("traffic_ips_enabled", "0") == "1":
+        wan = database.get_setting("wan_interface", "") or ""
+        lan = database.get_setting("lan_interface", "") or ""
+        lans = [item.strip() for item in lan.split(",") if item.strip()]
+        ifaces = list(lans)
+        if wan and wan not in ifaces:
+            ifaces.append(wan)
+        from core.parity import custom_ifaces, custom_scope_enabled
+        _drop_ips_chain()
+        if custom_scope_enabled():
+            _install_ips_chain(custom_ifaces(), "")
+        else:
+            _install_ips_chain(lans, wan)
+    ok, _, _ = run(["iptables", "-L", "FGUARD_BLOCK", "-n"])
+    if ok:
+        _install_block_chain()
+    return True, "Saved %d IPS exempt ports" % len(ports)
 
 
 def ips_jump_rules(lan_ifaces, wan_iface):
@@ -1920,6 +1990,7 @@ def status():
         "av_enabled": database.get_setting("traffic_av_enabled", "0") == "1",
         "tls_enabled": database.get_setting("tls_inspect_enabled", "0") == "1",
         "tls_exclude": database.get_setting("tls_inspect_exclude", "") or "",
+        "ips_exempt_tcp": database.get_setting("ips_exempt_tcp", "") or "",
         "signatures_enabled": database.get_setting("traffic_signatures_enabled", "0") == "1",
         "appid_enabled": database.get_setting("traffic_appid_enabled", "0") == "1",
         "https_categories_enabled": database.get_setting("traffic_https_categories_enabled", "0") == "1",

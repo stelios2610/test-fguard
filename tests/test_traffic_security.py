@@ -31,6 +31,9 @@ from core.traffic_security import (
     guest_networks,
     ips_passthrough_rules,
     ips_jump_rules,
+    parse_ips_exempt_ports,
+    format_port_chunks,
+    office_port_rules,
     category_domain_safe,
     INSPECTION_CA_CONFIG,
 )
@@ -190,6 +193,23 @@ def test_private_networks_and_rdp_stay_off_the_queue():
     jump = ips_jump_rules(["lan0"], "wan0")
     assert jump[0][-1] == "FGUARD_IPS"
     assert "NFQUEUE" not in jump[0]
+
+
+def test_ips_exempt_ports_merge_and_chunk(monkeypatch):
+    assert parse_ips_exempt_ports("8444, 8080\n8444") == [8444, 8080]
+    with pytest.raises(ValueError):
+        parse_ips_exempt_ports("admin")
+    assert format_port_chunks(list(range(1, 17))) == [
+        "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
+        "16",
+    ]
+    monkeypatch.setattr(
+        "core.traffic_security.custom_ips_exempt_ports",
+        lambda: [8444, 8080],
+    )
+    joined = " ".join(" ".join(rule) for rule in office_port_rules())
+    assert "8444" in joined and "8080" in joined and "993" in joined
+    assert joined.count("--dports") >= 2
 
 
 def test_fortigate_policy_inspects_only_public_names():

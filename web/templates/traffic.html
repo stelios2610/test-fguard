@@ -19,6 +19,9 @@
       <button class="btn btn-success" onclick="setIps(true)">Download and enable</button>
       <button class="btn btn-secondary" onclick="setIps(false)">Disable</button>
       <div class="text-muted" style="margin-top:8px">Status: {{ 'on' if traffic.ips_enabled else 'off' }} · process {{ 'running' if traffic.suricata_active else 'stopped' }}</div>
+      <p class="text-muted" style="margin-top:12px">IPS exempt ports skip Suricata and the address block. Use this for DNAT services on custom ports, for example an admin panel on 8444. Built-in mail ports stay exempt without listing them here.</p>
+      <input class="form-control" id="ips-exempt" value="{{ traffic.ips_exempt_tcp }}" placeholder="8444,8080">
+      <button class="btn btn-secondary" style="margin-top:8px" onclick="saveIpsExempt()">Save exempt ports</button>
     </div>
     <div>
       <div class="card-title">URL categories</div>
@@ -264,6 +267,13 @@ async function setIps(enabled) {
   try {
     if (enabled) toast('Downloading Suricata, then enabling it', 'info');
     const data = await POST('/api/traffic/ips', {enabled});
+    toast(data.message || 'Saved', data.status === 'ok' ? 'success' : 'error');
+    if (data.status === 'ok') setTimeout(() => location.reload(), 600);
+  } catch (err) { toast(err.message, 'error'); }
+}
+async function saveIpsExempt() {
+  try {
+    const data = await POST('/api/traffic/ips-exempt', {ports: document.getElementById('ips-exempt').value});
     toast(data.message || 'Saved', data.status === 'ok' ? 'success' : 'error');
     if (data.status === 'ok') setTimeout(() => location.reload(), 600);
   } catch (err) { toast(err.message, 'error'); }
