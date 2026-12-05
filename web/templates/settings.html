@@ -907,7 +907,7 @@ async function testEmail() {
   try {
     toast('Sending test email...', 'info');
     const r = await POST('/api/settings/test-email');
-    toast(r.message || 'Test email sent', 'success');
+    toast(r.message || 'Test email sent', r.status === 'ok' ? 'success' : 'error');
   } catch (e) { toast('Test failed: ' + e.message, 'error'); }
 }
 
