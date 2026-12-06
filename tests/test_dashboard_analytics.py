@@ -1,3 +1,5 @@
+import types
+
 from core import dashboard_analytics
 
 
@@ -32,6 +34,8 @@ def test_action_and_severity_breakdown():
     dest = dashboard_analytics.top_destinations(logs, limit=2)
     assert dest[0]["ip"] == "8.8.8.8"
     assert dest[0]["count"] == 2
+    blocks = dashboard_analytics.summarize_blocks(logs[1:])
+    assert blocks["by_rule"][0][0] in ("Default Block All IN", "IPS")
 
 
 def test_build_report_shape_without_sampling(monkeypatch):
@@ -44,13 +48,20 @@ def test_build_report_shape_without_sampling(monkeypatch):
     monkeypatch.setattr(dashboard_analytics.database, "get_log_stats", lambda: {
         "blocked": 1, "today_blocked": 1, "today": 2, "total": 3,
     })
-    monkeypatch.setattr(dashboard_analytics.monitor, "get_connections", lambda: [])
-    monkeypatch.setattr(dashboard_analytics.monitor, "get_network_stats", lambda: {
-        "bytes_sent": 1024, "bytes_recv": 2048,
-    })
-    monkeypatch.setattr(dashboard_analytics.monitor, "format_bytes", lambda n: "%s B" % n)
-    monkeypatch.setattr(dashboard_analytics.ips, "get_alerts", lambda n=100: [])
-    monkeypatch.setattr(dashboard_analytics.reputation, "get_ddos_stats", lambda: {"blocked_count": 0})
+
+    fake_ips = types.SimpleNamespace(get_alerts=lambda n=100: [])
+    fake_monitor = types.SimpleNamespace(
+        get_connections=lambda: [],
+        get_network_stats=lambda: {"bytes_sent": 1024, "bytes_recv": 2048},
+        format_bytes=lambda n: "%s B" % n,
+    )
+    fake_reputation = types.SimpleNamespace(get_ddos_stats=lambda: {"blocked_count": 0})
+
+    import core
+    monkeypatch.setattr(core, "ips", fake_ips, raising=False)
+    monkeypatch.setattr(core, "monitor", fake_monitor, raising=False)
+    monkeypatch.setattr(core, "reputation", fake_reputation, raising=False)
+
     report = dashboard_analytics.build_report(sample=False)
     assert "bandwidth" in report
     assert "top_talkers" in report
