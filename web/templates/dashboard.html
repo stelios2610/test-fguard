@@ -1,11 +1,18 @@
 {% extends "base.html" %}
 {% block title %}Dashboard{% endblock %}
-{% block page_title %}Dashboard{% endblock %}
+{% block page_title %}FireWatch{% endblock %}
 
 {% block content %}
 {% set active = "dashboard" %}
 
-<!-- Stat Cards -->
+<div class="analyst-hero mb-8" style="margin-bottom:16px">
+  <div>
+    <div class="analyst-kicker">Traffic analytics</div>
+    <div class="analyst-title">Bandwidth, talkers, and threats in one view</div>
+  </div>
+  <div class="analyst-updated text-muted" id="analyst-updated">Loading…</div>
+</div>
+
 <div class="grid grid-5 mb-8" style="margin-bottom:16px">
   <div class="stat-card blue">
     <div class="value" id="dash-conns">{{ conn_count }}</div>
@@ -29,7 +36,6 @@
   </div>
 </div>
 
-<!-- System stats row -->
 <div class="grid grid-4" style="margin-bottom:16px">
   <div class="stat-card">
     <div class="value" id="dash-cpu" style="font-size:20px">—</div>
@@ -40,51 +46,96 @@
     <div class="label">Memory Usage</div>
   </div>
   <div class="stat-card green">
-    <div class="value" style="font-size:20px">{{ stats.today }}</div>
+    <div class="value" id="dash-events-today" style="font-size:20px">{{ stats.today }}</div>
     <div class="label">Events Today</div>
   </div>
-  <div class="stat-card">
-    <div class="value" style="font-size:20px">{{ stats.total }}</div>
-    <div class="label">Total Log Entries</div>
+  <div class="stat-card orange">
+    <div class="value" id="dash-ddos" style="font-size:20px">{{ ddos_blocked }}</div>
+    <div class="label">DDoS Blocked</div>
   </div>
 </div>
 
-<div class="grid grid-2">
-  <!-- Recent Connections -->
-  <div class="card">
-    <div class="card-header">
-      <div>
-        <div class="card-title">Active Connections</div>
-        <div class="card-sub">Last {{ connections|length }} connections</div>
-      </div>
-      <a href="/monitor" class="btn btn-secondary btn-sm">View All</a>
+<div class="card" style="margin-bottom:16px">
+  <div class="card-header">
+    <div>
+      <div class="card-title">Bandwidth over time</div>
+      <div class="card-sub">Inbound and outbound Mbps across interfaces</div>
     </div>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Proto</th><th>Local</th><th>Remote</th><th>Status</th><th>Process</th></tr></thead>
-        <tbody>
-          {% for c in connections %}
-          <tr>
-            <td><span class="badge badge-{{ 'info' if c.proto == 'TCP' else 'warn' }}">{{ c.proto }}</span></td>
-            <td class="font-mono">{{ c.local_ip }}:{{ c.local_port }}</td>
-            <td class="font-mono">{{ c.remote_ip or '—' }}{% if c.remote_port %}:{{ c.remote_port }}{% endif %}</td>
-            <td><span class="badge badge-{{ 'allow' if c.status == 'Established' else 'disabled' }}">{{ c.status }}</span></td>
-            <td class="text-muted">{{ c.process }}</td>
-          </tr>
-          {% else %}
-          <tr><td colspan="5" class="text-muted" style="text-align:center;padding:20px">No active connections</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
+    <div class="chart-legend">
+      <span class="legend-item"><i class="swatch rx"></i> In</span>
+      <span class="legend-item"><i class="swatch tx"></i> Out</span>
     </div>
   </div>
+  <div class="chart-wrap chart-tall" id="chart-bandwidth" aria-label="Bandwidth chart"></div>
+</div>
 
-  <!-- Recent Threats -->
+<div class="grid grid-2" style="margin-bottom:16px">
   <div class="card">
     <div class="card-header">
       <div>
-        <div class="card-title">Recent Threats</div>
-        <div class="card-sub">IPS detection alerts</div>
+        <div class="card-title">Events by hour</div>
+        <div class="card-sub">Firewall and threat log volume</div>
+      </div>
+    </div>
+    <div class="chart-wrap" id="chart-events" aria-label="Events by hour"></div>
+  </div>
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <div class="card-title">Action mix</div>
+        <div class="card-sub">ALLOW, BLOCK, THREAT and related</div>
+      </div>
+    </div>
+    <div class="chart-wrap" id="chart-actions" aria-label="Action mix"></div>
+  </div>
+</div>
+
+<div class="grid grid-3" style="margin-bottom:16px">
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <div class="card-title">Top talkers</div>
+        <div class="card-sub">Sources with the most events</div>
+      </div>
+    </div>
+    <div class="rank-list" id="rank-talkers"></div>
+  </div>
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <div class="card-title">Top destinations</div>
+        <div class="card-sub">Remote addresses hit most often</div>
+      </div>
+    </div>
+    <div class="rank-list" id="rank-destinations"></div>
+  </div>
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <div class="card-title">Top rules</div>
+        <div class="card-sub">Rules that matched blocked traffic</div>
+      </div>
+    </div>
+    <div class="rank-list" id="rank-rules"></div>
+  </div>
+</div>
+
+<div class="grid grid-2" style="margin-bottom:16px">
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <div class="card-title">Threat severity</div>
+        <div class="card-sub">IPS alerts and threat log rows</div>
+      </div>
+      <a href="/ips" class="btn btn-secondary btn-sm">IPS</a>
+    </div>
+    <div class="chart-wrap" id="chart-severity" aria-label="Threat severity"></div>
+  </div>
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <div class="card-title">Recent threats</div>
+        <div class="card-sub">Latest IPS detections</div>
       </div>
       <div class="btn-group">
         <a href="/ips" class="btn btn-secondary btn-sm">View All</a>
@@ -112,37 +163,233 @@
   </div>
 </div>
 
-<!-- Network stats -->
-<div class="card" style="margin-top:16px">
-  <div class="card-header">
-    <div class="card-title">Network Interfaces</div>
+<div class="grid grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <div class="card-title">Active Connections</div>
+        <div class="card-sub">Last {{ connections|length }} connections</div>
+      </div>
+      <a href="/monitor" class="btn btn-secondary btn-sm">View All</a>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Proto</th><th>Local</th><th>Remote</th><th>Status</th><th>Process</th></tr></thead>
+        <tbody>
+          {% for c in connections %}
+          <tr>
+            <td><span class="badge badge-{{ 'info' if c.proto == 'TCP' else 'warn' }}">{{ c.proto }}</span></td>
+            <td class="font-mono">{{ c.local_ip }}:{{ c.local_port }}</td>
+            <td class="font-mono">{{ c.remote_ip or '—' }}{% if c.remote_port %}:{{ c.remote_port }}{% endif %}</td>
+            <td><span class="badge badge-{{ 'allow' if c.status == 'Established' else 'disabled' }}">{{ c.status }}</span></td>
+            <td class="text-muted">{{ c.process }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="5" class="text-muted" style="text-align:center;padding:20px">No active connections</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
   </div>
-  <div class="table-wrap">
-    <table>
-      <thead><tr><th>Interface</th><th>Total Sent</th><th>Total Received</th></tr></thead>
-      <tbody>
-        {% for name, s in net_stats.items() if name != 'bytes_sent' and name != 'bytes_recv' and name != 'packets_sent' and name != 'packets_recv' %}
-        {% endfor %}
-        <tr>
-          <td>All Interfaces</td>
-          <td class="font-mono">{{ (net_stats.bytes_sent / 1048576)|round(1) }} MB</td>
-          <td class="font-mono">{{ (net_stats.bytes_recv / 1048576)|round(1) }} MB</td>
-        </tr>
-      </tbody>
-    </table>
+  <div class="card">
+    <div class="card-header">
+      <div class="card-title">Network totals</div>
+      <div class="card-sub">Bytes counted on all interfaces</div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Scope</th><th>Sent</th><th>Received</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>All Interfaces</td>
+            <td class="font-mono" id="net-sent">{{ (net_stats.bytes_sent / 1048576)|round(1) }} MB</td>
+            <td class="font-mono" id="net-recv">{{ (net_stats.bytes_recv / 1048576)|round(1) }} MB</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   </div>
 </div>
 {% endblock %}
 
 {% block extra_js %}
 <script>
+const ACTION_COLORS = {
+  ALLOW: '#3ecf8e', BLOCK: '#e74c3c', DROP: '#c0392b', THREAT: '#f39c12',
+  DENY: '#e67e22', OTHER: '#7f8c8d'
+};
+const SEV_COLORS = {
+  CRITICAL: '#e74c3c', HIGH: '#e67e22', MEDIUM: '#f1c40f', LOW: '#3498db', THREAT: '#9b59b6'
+};
+
+function esc(text) {
+  return String(text == null ? '' : text)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function emptyChart(el, message) {
+  el.innerHTML = `<div class="chart-empty">${esc(message)}</div>`;
+}
+
+function lineChart(el, labels, series) {
+  if (!labels.length) return emptyChart(el, 'No bandwidth samples yet. Keep this page open.');
+  const w = el.clientWidth || 640, h = 220;
+  const pad = { t: 16, r: 16, b: 28, l: 44 };
+  const iw = w - pad.l - pad.r, ih = h - pad.t - pad.b;
+  let max = 0.01;
+  series.forEach(s => s.values.forEach(v => { if (v > max) max = v; }));
+  const x = i => pad.l + (labels.length === 1 ? iw / 2 : (i / (labels.length - 1)) * iw);
+  const y = v => pad.t + ih - (v / max) * ih;
+  const path = values => values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const area = values => `${path(values)} L${x(values.length - 1).toFixed(1)},${(pad.t + ih).toFixed(1)} L${x(0).toFixed(1)},${(pad.t + ih).toFixed(1)} Z`;
+  const ticks = 4;
+  let grid = '';
+  for (let i = 0; i <= ticks; i++) {
+    const yy = pad.t + (ih * i / ticks);
+    const val = (max * (1 - i / ticks)).toFixed(max >= 10 ? 0 : 2);
+    grid += `<line x1="${pad.l}" y1="${yy}" x2="${w - pad.r}" y2="${yy}" class="chart-grid"/>`;
+    grid += `<text x="${pad.l - 8}" y="${yy + 3}" class="chart-axis" text-anchor="end">${val}</text>`;
+  }
+  const labelStep = Math.max(1, Math.ceil(labels.length / 6));
+  let xlabels = '';
+  labels.forEach((label, i) => {
+    if (i % labelStep === 0 || i === labels.length - 1) {
+      xlabels += `<text x="${x(i)}" y="${h - 8}" class="chart-axis" text-anchor="middle">${esc(label)}</text>`;
+    }
+  });
+  el.innerHTML = `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none">
+    ${grid}${xlabels}
+    ${series.map(s => `<path d="${area(s.values)}" fill="${s.fill}" opacity="0.18"/><path d="${path(s.values)}" fill="none" stroke="${s.stroke}" stroke-width="2" class="chart-line"/>`).join('')}
+  </svg>`;
+}
+
+function barChart(el, labels, counts, colorFn) {
+  if (!labels.length) return emptyChart(el, 'No events in this window yet.');
+  const w = el.clientWidth || 480, h = 200;
+  const pad = { t: 12, r: 12, b: 36, l: 36 };
+  const iw = w - pad.l - pad.r, ih = h - pad.t - pad.b;
+  const max = Math.max(1, ...counts);
+  const gap = 4;
+  const bw = Math.max(4, (iw / labels.length) - gap);
+  let bars = '';
+  labels.forEach((label, i) => {
+    const bh = (counts[i] / max) * ih;
+    const x = pad.l + i * (bw + gap);
+    const y = pad.t + ih - bh;
+    const fill = colorFn ? colorFn(label, i) : 'var(--info)';
+    bars += `<rect x="${x}" y="${y}" width="${bw}" height="${Math.max(1, bh)}" rx="3" fill="${fill}" class="chart-bar"/>`;
+    if (labels.length <= 14 || i % Math.ceil(labels.length / 8) === 0) {
+      bars += `<text x="${x + bw / 2}" y="${h - 10}" class="chart-axis" text-anchor="middle">${esc(label)}</text>`;
+    }
+  });
+  el.innerHTML = `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}">${bars}</svg>`;
+}
+
+function hBarChart(el, labels, counts, colorFn) {
+  if (!labels.length) return emptyChart(el, 'No severity data yet.');
+  const w = el.clientWidth || 480, h = Math.max(140, labels.length * 36 + 20);
+  const pad = { t: 8, r: 48, b: 8, l: 88 };
+  const iw = w - pad.l - pad.r, ih = h - pad.t - pad.b;
+  const max = Math.max(1, ...counts);
+  const row = ih / labels.length;
+  let bars = '';
+  labels.forEach((label, i) => {
+    const bw = (counts[i] / max) * iw;
+    const y = pad.t + i * row + 6;
+    const fill = colorFn ? colorFn(label, i) : 'var(--accent)';
+    bars += `<text x="${pad.l - 8}" y="${y + 14}" class="chart-axis" text-anchor="end">${esc(label)}</text>`;
+    bars += `<rect x="${pad.l}" y="${y}" width="${Math.max(2, bw)}" height="18" rx="4" fill="${fill}" class="chart-bar"/>`;
+    bars += `<text x="${pad.l + Math.max(2, bw) + 6}" y="${y + 14}" class="chart-axis">${counts[i]}</text>`;
+  });
+  el.innerHTML = `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}">${bars}</svg>`;
+}
+
+function renderRank(el, rows, nameKey) {
+  if (!rows || !rows.length) {
+    el.innerHTML = `<div class="chart-empty">Nothing ranked yet.</div>`;
+    return;
+  }
+  const max = Math.max(1, ...rows.map(r => r.count || 0));
+  el.innerHTML = rows.map((row, i) => {
+    const name = row[nameKey] || row.ip || row.name || '—';
+    const pct = Math.round(((row.count || 0) / max) * 100);
+    return `<div class="rank-row">
+      <div class="rank-meta"><span class="rank-pos">${i + 1}</span><span class="font-mono">${esc(name)}</span><span class="rank-count">${row.count}</span></div>
+      <div class="rank-bar"><span style="width:${pct}%"></span></div>
+    </div>`;
+  }).join('');
+}
+
+function renderThreatTable(rows) {
+  const tbody = document.getElementById('alert-tbody');
+  if (!tbody) return;
+  if (!rows || !rows.length) {
+    tbody.innerHTML = `<tr><td colspan="4" class="text-muted" style="text-align:center;padding:20px">No threats detected</td></tr>`;
+    return;
+  }
+  const sevClass = { CRITICAL: 'critical', HIGH: 'high', MEDIUM: 'med', LOW: 'info' };
+  tbody.innerHTML = rows.map(a => `
+    <tr>
+      <td><span class="badge badge-${sevClass[a.severity] || 'info'}">${esc(a.severity)}</span></td>
+      <td>${esc(a.name)}</td>
+      <td class="font-mono">${esc(a.remote_ip)}</td>
+      <td class="text-muted">${esc(a.detail)}</td>
+    </tr>`).join('');
+}
+
+let sampleTick = 0;
+
+async function refreshAnalyst(sample) {
+  try {
+    const d = await GET('/api/dashboard/analytics' + (sample ? '?sample=1' : ''));
+    const s = d.summary || {};
+    const set = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+    set('dash-conns', s.connections);
+    set('dash-blocked', s.blocked);
+    set('dash-threats', s.threats);
+    set('stat-sent', s.bytes_sent_fmt);
+    set('stat-recv', s.bytes_recv_fmt);
+    set('dash-cpu', (s.cpu_percent || 0).toFixed(1) + '%');
+    set('dash-mem', (s.mem_percent || 0).toFixed(1) + '%');
+    set('dash-events-today', s.events_today);
+    set('dash-ddos', s.ddos_blocked);
+    set('net-sent', s.bytes_sent_fmt);
+    set('net-recv', s.bytes_recv_fmt);
+    set('analyst-updated', 'Updated ' + (d.updated || '').replace('T', ' '));
+
+    const bw = d.bandwidth || {};
+    lineChart(document.getElementById('chart-bandwidth'), bw.labels || [], [
+      { values: bw.rx_mbps || [], stroke: '#4aa3ff', fill: '#4aa3ff' },
+      { values: bw.tx_mbps || [], stroke: '#3ecf8e', fill: '#3ecf8e' }
+    ]);
+    const hourly = d.events_hourly || {};
+    barChart(document.getElementById('chart-events'), hourly.labels || [], hourly.counts || [], () => '#4aa3ff');
+    const actions = d.actions || {};
+    barChart(document.getElementById('chart-actions'), actions.labels || [], actions.counts || [],
+      label => ACTION_COLORS[label] || '#7f8c8d');
+    const sev = d.severity || {};
+    hBarChart(document.getElementById('chart-severity'), sev.labels || [], sev.counts || [],
+      label => SEV_COLORS[label] || '#7f8c8d');
+    renderRank(document.getElementById('rank-talkers'), d.top_talkers, 'ip');
+    renderRank(document.getElementById('rank-destinations'), d.top_destinations, 'ip');
+    renderRank(document.getElementById('rank-rules'), d.blocked_rules && d.blocked_rules.length ? d.blocked_rules : d.top_rules, 'name');
+    renderThreatTable(d.recent_threats);
+  } catch (e) {
+    console.warn('Analyst refresh error:', e);
+  }
+}
+
 async function clearAlerts() {
   await POST('/api/ips/clear');
-  refreshAlerts();
+  refreshAnalyst(false);
   toast('Alerts cleared', 'success');
 }
-setInterval(refreshDashboardStats, 4000);
-setInterval(refreshAlerts, 5000);
-refreshAlerts();
+
+refreshAnalyst(true);
+setInterval(() => {
+  sampleTick += 1;
+  refreshAnalyst(sampleTick % 3 === 0);
+}, 5000);
 </script>
 {% endblock %}

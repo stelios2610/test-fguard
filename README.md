@@ -2,7 +2,7 @@
 
 **FGUARD** is a professional-grade network security gateway with a full web-based management interface. Built on Linux, it provides enterprise firewall features for small and medium businesses, branch offices, and home labs.
 
-> Current version: **v1.0.67**
+> Current version: **v1.0.68**
 
 ---
 
@@ -34,7 +34,7 @@
 
 ### Management
 - Web UI accessible via HTTPS (nginx reverse proxy)
-- Dashboard with real-time traffic stats (72-hour rolling window)
+- Dashboard with FireWatch-style analytics: bandwidth over time, top talkers, threat severity, and rule hits
 - Network discovery
 - Certificate management (PKI)
 - High Availability (HA) manager with optional connection sync when conntrackd is installed
