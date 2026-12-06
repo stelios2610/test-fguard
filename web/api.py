@@ -39,6 +39,7 @@ from core.mfa import hash_password
 from core import license_manager
 from core import updater
 from core import config_backup
+from core import mail_alerts
 
 database.initialize()
 try:
@@ -49,6 +50,7 @@ file_filter.seed_defaults()
 ensure_default_admin()
 ips.start()
 reputation.init()
+mail_alerts.start()
 multiwan_manager.start()
 ha_manager.start_sync()
 
@@ -417,6 +419,10 @@ async def login_submit(request: Request,
             max_age=SESSION_HOURS * 3600
         )
         return response
+    try:
+        mail_alerts.notify_auth(client_ip, username)
+    except Exception:
+        pass
     return templates.TemplateResponse(request, "login.html",
                                       {"error": "Invalid username or password", "app_version": APP_VERSION},
                                       status_code=401)
@@ -2328,7 +2334,11 @@ async def api_get_settings():
 @app.post("/api/settings")
 async def api_save_settings(request: Request):
     data = await request.json()
-    for k, v in filter_settings_update(data).items():
+    cleaned = filter_settings_update(data)
+    # An empty password field on Save means keep the stored SMTP password.
+    if cleaned.get("smtp_password", None) == "":
+        cleaned.pop("smtp_password", None)
+    for k, v in cleaned.items():
         database.set_setting(k, v)
     return {"status": "ok"}
 @app.post("/api/settings/sync-firewall")
@@ -2451,25 +2461,8 @@ async def api_clear_all_rules():
 # Test email
 @app.post("/api/settings/test-email")
 async def api_test_email():
-    import smtplib
-    host = database.get_setting("email_host", "")
-    port = int(database.get_setting("email_port", "587"))
-    user = database.get_setting("email_user", "")
-    pw   = database.get_setting("email_password", "")
-    to   = database.get_setting("email_to", "")
-    if not host or not to:
-        return {"status": "error", "message": "Email not configured"}
-    try:
-        with smtplib.SMTP(host, port, timeout=5) as s:
-            if port in (587, 465):
-                s.starttls()
-            if user:
-                s.login(user, pw)
-            s.sendmail(user or "fguard@localhost", to,
-                       f"Subject: FGUARD Test\r\n\r\nTest email from FGUARD.")
-        return {"status": "ok", "message": f"Test email sent to {to}"}
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+    ok, message = mail_alerts.send_test()
+    return {"status": "ok" if ok else "error", "message": message}
 
 # Blocked sites convenience
 @app.post("/api/blocked/ip")
