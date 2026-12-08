@@ -19,6 +19,7 @@ from core.platform import IS_LINUX, run
 KEEPALIVED_CONF = "/etc/keepalived/keepalived.conf"
 KEEPALIVED_D    = "/etc/keepalived/keepalived.d"
 NOTIFY_SCRIPT   = "/etc/keepalived/fguard-notify.sh"
+CHECK_SCRIPT    = "/etc/keepalived/fguard-ha-check.sh"
 KNOWN_HOSTS     = "/etc/fguard/ha_known_hosts"
 HOST_KEY_TYPES = {
     "ssh-ed25519",
@@ -56,6 +57,7 @@ def write_keepalived_config():
         return False, "Set a VRRP auth password on both nodes before starting HA"
 
     os.makedirs("/etc/keepalived", exist_ok=True)
+    _write_check_script()
     _write_notify_script()
 
     conf = f"""# FGUARD HA — keepalived config
@@ -69,7 +71,7 @@ global_defs {{
 }}
 
 vrrp_script chk_fguard {{
-    script "/usr/bin/systemctl is-active fguard"
+    script "{CHECK_SCRIPT}"
     interval 2
     weight -20
     fall 2
@@ -109,6 +111,27 @@ vrrp_instance AEGIS_HA {{
         return False, str(e)
 
 
+def _write_check_script():
+    """Health check accepts either fguard or aegisguard as the live unit."""
+    script = """#!/bin/bash
+# FGUARD HA health check for keepalived.
+# Older installs run as aegisguard; newer ones as fguard.
+if systemctl is-active --quiet fguard; then
+    exit 0
+fi
+if systemctl is-active --quiet aegisguard; then
+    exit 0
+fi
+exit 1
+"""
+    try:
+        with open(CHECK_SCRIPT, "w") as f:
+            f.write(script)
+        os.chmod(CHECK_SCRIPT, 0o755)
+    except Exception:
+        pass
+
+
 def _write_notify_script():
     """Write the VRRP state-change notification script."""
     script = """#!/bin/bash
@@ -119,18 +142,31 @@ def _write_notify_script():
 TYPE=$1
 NAME=$2
 STATE=$3
+ROOT=/opt/fguard
+[ -d /opt/aegisguard ] && [ ! -d /opt/fguard ] && ROOT=/opt/aegisguard
+[ -L /opt/fguard ] && ROOT=/opt/fguard
+
+start_firewall() {
+    if systemctl list-unit-files aegisguard.service >/dev/null 2>&1 && \
+       systemctl is-enabled --quiet aegisguard 2>/dev/null; then
+        systemctl start aegisguard 2>/dev/null || true
+    else
+        systemctl start fguard 2>/dev/null || true
+        systemctl start aegisguard 2>/dev/null || true
+    fi
+}
 
 logger -t fguard-ha "VRRP transition: $NAME -> $STATE"
 
 case "$STATE" in
     MASTER)
         # We became master — ensure firewall is running
-        systemctl start fguard 2>/dev/null
+        start_firewall
         systemctl start dnsmasq 2>/dev/null
         # Re-apply NAT masquerade
         iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE 2>/dev/null || true
         python3 -c "
-import sys; sys.path.insert(0,'/opt/fguard')
+import sys; sys.path.insert(0,'$ROOT')
 from db import database
 from core.bov_manager import pin_ipsec_nat_rules
 pin_ipsec_nat_rules()
@@ -139,14 +175,14 @@ database.add_log('WARN', details='HA: became MASTER')
         ;;
     BACKUP)
         python3 -c "
-import sys; sys.path.insert(0,'/opt/fguard')
+import sys; sys.path.insert(0,'$ROOT')
 from db import database
 database.add_log('INFO', details='HA: became BACKUP')
 " 2>/dev/null
         ;;
     FAULT)
         python3 -c "
-import sys; sys.path.insert(0,'/opt/fguard')
+import sys; sys.path.insert(0,'$ROOT')
 from db import database
 database.add_log('WARN', details='HA: entered FAULT state')
 " 2>/dev/null

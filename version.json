@@ -1,8 +1,9 @@
 {
-  "version": "1.0.69",
+  "version": "1.0.70",
   "date": "2026-12-08",
   "product": "FGUARD",
   "changelog": [
+    "HA no longer goes FAULT when the box runs as aegisguard instead of fguard. Keepalived accepts either unit, and Apply/Start rewrites the check.",
     "OTA packages now include the full runtime root files so the web service keeps starting after an update. This hotfix follows the dashboard release.",
     "Fresh install pulls AegisGuard main, so a new box starts on the current release instead of the old test-fguard main tree.",
     "Dashboard is a FireWatch-style analyst view. Bandwidth over time, events by hour, action mix, threat severity, top talkers, destinations, and rules refresh while the page is open.",

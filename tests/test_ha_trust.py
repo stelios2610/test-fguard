@@ -52,3 +52,12 @@ def test_source_does_not_disable_host_key_checking():
     with open("core/ha_manager.py", "r", encoding="utf-8") as handle:
         source = handle.read()
     assert "StrictHostKeyChecking=no" not in source
+
+
+def test_ha_health_check_accepts_legacy_aegisguard_unit():
+    with open("core/ha_manager.py", "r", encoding="utf-8") as handle:
+        source = handle.read()
+    assert "fguard-ha-check.sh" in source
+    assert "systemctl is-active --quiet fguard" in source
+    assert "systemctl is-active --quiet aegisguard" in source
+    assert 'script "/usr/bin/systemctl is-active fguard"' not in source
