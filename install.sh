@@ -78,7 +78,7 @@ log "Automatic apt updates disabled"
 # ── 3. Clone FGUARD ───────────────────────────────────────────────────────
 info "[3/9] Cloning FGUARD from GitHub..."
 rm -rf /opt/fguard
-git clone --depth=1 https://github.com/stelios2610/test-fguard.git /opt/fguard
+git clone --depth=1 https://github.com/stelios2610/AegisGuard.git /opt/fguard
 mkdir -p /opt/fguard/build
 ln -sfn /opt/fguard /opt/aegisguard
 log "Code cloned to /opt/fguard"
