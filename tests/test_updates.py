@@ -139,13 +139,6 @@ def test_updater_does_not_download_an_unsigned_branch_archive():
     assert "manifest_trusted" in source
 
 
-def test_package_update_script_keeps_runtime_root_files():
-    with open("build/package-update.sh", "r", encoding="utf-8") as handle:
-        source = handle.read()
-    for name in ("main.py", "requirements.txt", "install.sh", "sign_update.py", "resources"):
-        assert ('copy %s' % name) in source
-
-
 def test_signature_file_round_trip(tmp_path):
     manifest = {
         "version": "9.9.9",

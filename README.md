@@ -2,7 +2,7 @@
 
 **FGUARD** is a professional-grade network security gateway with a full web-based management interface. Built on Linux, it provides enterprise firewall features for small and medium businesses, branch offices, and home labs.
 
-> Current version: **v1.0.69**
+> Current version: **v1.0.68**
 
 ---
 
@@ -77,14 +77,8 @@ Internet (WAN)
 On a fresh Ubuntu 24.04 server, install from a checkout you have reviewed:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/stelios2610/AegisGuard/main/install.sh | sudo bash
-```
-
-Or from a reviewed checkout of AegisGuard:
-
-```bash
-git clone https://github.com/stelios2610/AegisGuard.git
-cd AegisGuard
+git clone https://github.com/stelios2610/test-fguard.git
+cd test-fguard
 sudo bash install.sh
 ```
 
@@ -92,7 +86,7 @@ The first web sign-in must set a new administrator password. Until that happens 
 
 The installer will:
 1. Install all dependencies (Python 3, nginx, dnsmasq, OpenVPN, WireGuard, strongSwan, iptables-persistent, etc.)
-2. Clone AegisGuard to `/opt/fguard`
+2. Clone this repository to `/opt/fguard`
 3. Create a Python virtual environment and install requirements
 4. Configure nginx for HTTPS
 5. Generate a self-signed SSL certificate

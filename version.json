@@ -1,10 +1,8 @@
 {
-  "version": "1.0.69",
-  "date": "2026-12-08",
+  "version": "1.0.68",
+  "date": "2026-12-06",
   "product": "FGUARD",
   "changelog": [
-    "OTA packages now include the full runtime root files so the web service keeps starting after an update. This hotfix follows the dashboard release.",
-    "Fresh install pulls AegisGuard main, so a new box starts on the current release instead of the old test-fguard main tree.",
     "Dashboard is a FireWatch-style analyst view. Bandwidth over time, events by hour, action mix, threat severity, top talkers, destinations, and rules refresh while the page is open.",
     "Email alerts work from Settings. Test Email uses the SMTP fields on that page. CRITICAL and HIGH IPS threats, DDoS blocks, and optional auth failures can send mail when Email Alerts is enabled.",
     "Traffic has IPS exempt ports. Add a custom TCP port there so a DNAT service, such as an admin panel on 8444, skips Suricata and the address block. Built-in mail ports stay exempt. After this update, add 8444 once if you use that panel.",
