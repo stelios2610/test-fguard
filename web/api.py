@@ -692,6 +692,20 @@ async def api_dashboard():
     }
 
 
+@app.get("/api/dashboard/analytics")
+async def api_dashboard_analytics(sample: int = 0):
+    from core.dashboard_analytics import build_report
+    report = build_report(sample=bool(sample))
+    try:
+        cpu = psutil.cpu_percent(interval=0)
+        mem = psutil.virtual_memory()
+    except Exception:
+        cpu, mem = 0, None
+    report["summary"]["cpu_percent"] = cpu
+    report["summary"]["mem_percent"] = mem.percent if mem else 0
+    return report
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # REST API — Firewall Rules
 # ══════════════════════════════════════════════════════════════════════════════
