@@ -1,4 +1,4 @@
-"""FGUARD Dashboard panel."""
+"""AegisGuard Dashboard panel."""
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QGridLayout,
     QTableWidget, QTableWidgetItem, QHeaderView, QSizePolicy

@@ -1,5 +1,5 @@
 #!/bin/bash
-# FGUARD Network Security - One-line installer
+# FGUARD UTC Network Security - One-line installer
 # Usage: curl -fsSL https://raw.githubusercontent.com/stelios2610/AegisGuard/main/install.sh | sudo bash
 # Requires: Ubuntu 22.04/24.04/26.04, two network interfaces (WAN + LAN)
 
@@ -15,14 +15,14 @@ err()  { echo -e "${R}[✗]${NC} $*"; exit 1; }
 
 echo ""
 echo -e "${C}  ╔══════════════════════════════════════════════╗${NC}"
-echo -e "${C}  ║     FGUARD Network Security v1.0         ║${NC}"
+echo -e "${C}  ║     FGUARD UTC Network Security v1.0         ║${NC}"
 echo -e "${C}  ║     One-line installer                       ║${NC}"
 echo -e "${C}  ╚══════════════════════════════════════════════╝${NC}"
 echo ""
 
-LOGFILE="/var/log/fguard-install.log"
+LOGFILE="/var/log/aegisguard-install.log"
 exec > >(tee -a "$LOGFILE") 2>&1
-echo "=== FGUARD Install: $(date) ==="
+echo "=== FGUARD UTC Install: $(date) ==="
 
 # ── 1. Detect interfaces ──────────────────────────────────────────────────────
 info "[1/9] Detecting network interfaces..."
@@ -64,30 +64,24 @@ apt-get install -y \
     iptables iptables-persistent netfilter-persistent \
     iproute2 net-tools dnsmasq \
     openvpn fail2ban \
+    clamav clamav-daemon \
     keepalived strongswan wireguard \
     htop \
     -qq
 log "Packages installed"
 
-# Disable automatic apt updates — prevents disk fill and unexpected changes
-systemctl disable --now unattended-upgrades 2>/dev/null || true
-systemctl disable --now apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
-apt-get remove unattended-upgrades -y -qq 2>/dev/null || true
-log "Automatic apt updates disabled"
-
-# ── 3. Clone FGUARD ───────────────────────────────────────────────────────
-info "[3/9] Cloning FGUARD from GitHub..."
-rm -rf /opt/fguard
-git clone --depth=1 https://github.com/stelios2610/test-fguard.git /opt/fguard
-mkdir -p /opt/fguard/build
-ln -sfn /opt/fguard /opt/aegisguard
-log "Code cloned to /opt/fguard"
+# ── 3. Clone AegisGuard ───────────────────────────────────────────────────────
+info "[3/9] Cloning AegisGuard from GitHub..."
+rm -rf /opt/aegisguard
+git clone --depth=1 https://github.com/stelios2610/AegisGuard.git /opt/aegisguard
+mkdir -p /opt/aegisguard/build
+log "Code cloned to /opt/aegisguard"
 
 # ── 4. Python venv ────────────────────────────────────────────────────────────
 info "[4/9] Setting up Python environment..."
-python3 -m venv /opt/fguard/venv
-/opt/fguard/venv/bin/pip install --quiet --upgrade pip
-/opt/fguard/venv/bin/pip install --quiet \
+python3 -m venv /opt/aegisguard/venv
+/opt/aegisguard/venv/bin/pip install --quiet --upgrade pip
+/opt/aegisguard/venv/bin/pip install --quiet \
     fastapi "uvicorn[standard]" jinja2 pydantic python-multipart \
     psutil bcrypt qrcode pillow python-dotenv PyYAML
 log "Python packages installed"
@@ -96,33 +90,33 @@ log "Python packages installed"
 info "[5/9] Configuring nginx..."
 mkdir -p /etc/nginx/ssl
 openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
-    -keyout /etc/nginx/ssl/fguard.key \
-    -out    /etc/nginx/ssl/fguard.crt \
-    -subj   "/CN=FGUARD/O=FGUARD/C=GR" 2>/dev/null
-chmod 640 /etc/nginx/ssl/fguard.key
+    -keyout /etc/nginx/ssl/aegisguard.key \
+    -out    /etc/nginx/ssl/aegisguard.crt \
+    -subj   "/CN=AegisGuard/O=AegisGuard/C=GR" 2>/dev/null
+chmod 640 /etc/nginx/ssl/aegisguard.key
 
-cp /opt/fguard/build/server-configs/nginx-fguard.conf \
-   /etc/nginx/sites-available/fguard
-ln -sf /etc/nginx/sites-available/fguard /etc/nginx/sites-enabled/fguard
+cp /opt/aegisguard/build/server-configs/nginx-aegisguard.conf \
+   /etc/nginx/sites-available/aegisguard
+ln -sf /etc/nginx/sites-available/aegisguard /etc/nginx/sites-enabled/aegisguard
 rm -f /etc/nginx/sites-enabled/default
 nginx -t 2>/dev/null && systemctl restart nginx || warn "nginx config issue"
 log "nginx configured (HTTPS :8080)"
 
 # ── 6. systemd service ────────────────────────────────────────────────────────
 info "[6/9] Installing systemd service..."
-cp /opt/fguard/build/server-configs/fguard.service \
-   /etc/systemd/system/fguard.service
+cp /opt/aegisguard/build/server-configs/aegisguard.service \
+   /etc/systemd/system/aegisguard.service
 systemctl daemon-reload
-systemctl enable fguard
-log "fguard.service enabled"
+systemctl enable aegisguard
+log "aegisguard.service enabled"
 
 # ── 7. fail2ban ───────────────────────────────────────────────────────────────
 info "[7/9] Configuring fail2ban..."
 mkdir -p /etc/fail2ban/jail.d /etc/fail2ban/filter.d
-cp /opt/fguard/build/server-configs/fail2ban-jail-fguard.conf \
-   /etc/fail2ban/jail.d/fguard.conf 2>/dev/null || true
-cp /opt/fguard/build/server-configs/fail2ban-filter-fguard-vpn.conf \
-   /etc/fail2ban/filter.d/fguard-vpn.conf 2>/dev/null || true
+cp /opt/aegisguard/build/server-configs/fail2ban-jail-aegisguard.conf \
+   /etc/fail2ban/jail.d/aegisguard.conf 2>/dev/null || true
+cp /opt/aegisguard/build/server-configs/fail2ban-filter-aegisguard-vpn.conf \
+   /etc/fail2ban/filter.d/aegisguard-vpn.conf 2>/dev/null || true
 systemctl enable fail2ban
 systemctl start fail2ban 2>/dev/null || true
 systemctl restart fail2ban 2>/dev/null || true
@@ -134,7 +128,7 @@ info "[8/9] Configuring network (eth1, NAT, DHCP)..."
 # Netplan
 rm -f /etc/netplan/00-installer-config.yaml 2>/dev/null || true
 rm -f /etc/netplan/50-cloud-init.yaml 2>/dev/null || true
-cat > /etc/netplan/50-fguard.yaml << EOF
+cat > /etc/netplan/50-aegisguard.yaml << EOF
 network:
   version: 2
   ethernets:
@@ -151,7 +145,7 @@ network:
       addresses:
         - 10.0.0.1/24
 EOF
-chmod 600 /etc/netplan/50-fguard.yaml
+chmod 600 /etc/netplan/50-aegisguard.yaml
 netplan apply 2>/dev/null || true
 sleep 2
 ip link set "${LAN_IF}" up 2>/dev/null || true
@@ -159,23 +153,23 @@ ip addr add 10.0.0.1/24 dev "${LAN_IF}" 2>/dev/null || true
 log "LAN ${LAN_IF} = 10.0.0.1/24"
 
 # ip_forward
-cat > /etc/sysctl.d/99-fguard.conf << 'SYSCTL'
+cat > /etc/sysctl.d/99-aegisguard.conf << 'SYSCTL'
 net.ipv4.ip_forward = 1
 net.ipv4.conf.all.forwarding = 1
 net.ipv4.conf.all.rp_filter = 1
 SYSCTL
-sysctl -p /etc/sysctl.d/99-fguard.conf 2>/dev/null || true
+sysctl -p /etc/sysctl.d/99-aegisguard.conf 2>/dev/null || true
 
-# NAT + Firewall — atomic restore to avoid partial-state races with fguard service
+# NAT + Firewall — atomic restore to avoid partial-state races with aegisguard service
 mkdir -p /etc/iptables
 cat > /etc/iptables/rules.v4 << IPRULES
 *filter
 :INPUT DROP [0:0]
 :FORWARD DROP [0:0]
 :OUTPUT ACCEPT [0:0]
-:FGUARD_FORWARD - [0:0]
-:FGUARD_INPUT - [0:0]
-:FGUARD_OUTPUT - [0:0]
+:AEGISGUARD_FORWARD - [0:0]
+:AEGISGUARD_INPUT - [0:0]
+:AEGISGUARD_OUTPUT - [0:0]
 -A INPUT -i ${WAN_IF} -p tcp --dport 22 -j DROP
 -A INPUT -i ${WAN_IF} -p tcp --dport 80 -j DROP
 -A INPUT -i ${WAN_IF} -p tcp --dport 443 -j DROP
@@ -191,16 +185,13 @@ cat > /etc/iptables/rules.v4 << IPRULES
 -A INPUT -i ${WAN_IF} -p udp --dport 500 -j ACCEPT
 -A INPUT -i ${WAN_IF} -p udp --dport 4500 -j ACCEPT
 -A INPUT -i tun0 -j ACCEPT
--A INPUT -j FGUARD_INPUT
 -A INPUT -i ${WAN_IF} -j DROP
 -A FORWARD -i ${LAN_IF} -o ${WAN_IF} -j ACCEPT
 -A FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT
--A FORWARD -j FGUARD_FORWARD
--A OUTPUT -j FGUARD_OUTPUT
--A FGUARD_FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT
--A FGUARD_INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
--A FGUARD_INPUT -i lo -j ACCEPT
--A FGUARD_OUTPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
+-A AEGISGUARD_FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT
+-A AEGISGUARD_INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
+-A AEGISGUARD_INPUT -i lo -j ACCEPT
+-A AEGISGUARD_OUTPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
 COMMIT
 *nat
 :PREROUTING ACCEPT [0:0]
@@ -230,7 +221,7 @@ log "SSH hardened: WAN blocked via iptables, LAN always accessible (PermitRootLo
 # fail2ban — brute-force protection for SSH
 DEBIAN_FRONTEND=noninteractive apt-get install -y fail2ban > /dev/null 2>&1 || true
 mkdir -p /etc/fail2ban/jail.d
-cat > /etc/fail2ban/jail.d/fguard-ssh.conf << 'F2BEOF'
+cat > /etc/fail2ban/jail.d/aegisguard-ssh.conf << 'F2BEOF'
 [DEFAULT]
 banaction = iptables-multiport
 
@@ -252,11 +243,11 @@ sed -i 's/#DNSStubListener=yes/DNSStubListener=no/' /etc/systemd/resolved.conf 2
 sed -i 's/DNSStubListener=yes/DNSStubListener=no/' /etc/systemd/resolved.conf 2>/dev/null || true
 systemctl restart systemd-resolved 2>/dev/null || true
 # Clean any old embedded block from main dnsmasq.conf (legacy)
-sed -i '/# FGUARD DHCP config/,$ d' /etc/dnsmasq.conf 2>/dev/null || true
-# Write DHCP config to the correct drop-in file (FGUARD manages this file)
+sed -i '/# AegisGuard DHCP config/,$ d' /etc/dnsmasq.conf 2>/dev/null || true
+# Write DHCP config to the correct drop-in file (AegisGuard manages this file)
 mkdir -p /etc/dnsmasq.d
-cat > /etc/dnsmasq.d/fguard.conf << EOF
-# FGUARD managed - do not edit
+cat > /etc/dnsmasq.d/aegisguard.conf << EOF
+# AegisGuard managed - do not edit
 no-resolv
 no-poll
 bogus-priv
@@ -276,14 +267,14 @@ systemctl enable dnsmasq 2>/dev/null || true
 systemctl restart dnsmasq 2>/dev/null || true
 log "dnsmasq DHCP started on ${LAN_IF} (10.0.0.100-200)"
 
-# ── 9. Initialize DB + Start FGUARD ──────────────────────────────────────
-info "[9/9] Starting FGUARD..."
-mkdir -p /etc/fguard
-cd /opt/fguard
+# ── 9. Initialize DB + Start AegisGuard ──────────────────────────────────────
+info "[9/9] Starting AegisGuard..."
+mkdir -p /etc/aegisguard
+cd /opt/aegisguard
 
 python3 - << PYEOF || true
 import sys
-sys.path.insert(0, '/opt/fguard')
+sys.path.insert(0, '/opt/aegisguard')
 from db import database
 database.initialize()
 conn = database.get_connection()
@@ -298,51 +289,37 @@ print("Database initialized with LAN=${LAN_IF}")
 PYEOF
 
 # VPN auth scripts
-cp /opt/fguard/build/server-configs/vpn-auth.sh /etc/fguard/vpn-auth.sh 2>/dev/null || true
-cp /opt/fguard/build/server-configs/vpn_auth_check.py /etc/fguard/vpn_auth_check.py 2>/dev/null || true
-chmod +x /etc/fguard/vpn-auth.sh 2>/dev/null || true
+cp /opt/aegisguard/build/server-configs/vpn-auth.sh /etc/aegisguard/vpn-auth.sh 2>/dev/null || true
+cp /opt/aegisguard/build/server-configs/vpn_auth_check.py /etc/aegisguard/vpn_auth_check.py 2>/dev/null || true
+chmod +x /etc/aegisguard/vpn-auth.sh 2>/dev/null || true
 
-# Tunnel watchdog scripts (WireGuard endpoint updater + IPSec watchdog)
-cp /opt/fguard/build/server-configs/fguard-wg-updater.sh /usr/local/bin/fguard-wg-updater.sh
-cp /opt/fguard/build/server-configs/fguard-ipsec-watchdog.sh /usr/local/bin/fguard-ipsec-watchdog.sh
-chmod 755 /usr/local/bin/fguard-wg-updater.sh /usr/local/bin/fguard-ipsec-watchdog.sh
-chown root:root /usr/local/bin/fguard-wg-updater.sh /usr/local/bin/fguard-ipsec-watchdog.sh
-cat > /etc/cron.d/fguard-tunnel-watchdog << 'CRONEOF'
-# FGUARD WireGuard endpoint updater + IPSec watchdog
-*/2 * * * * root /usr/local/bin/fguard-wg-updater.sh
-*/2 * * * * root /usr/local/bin/fguard-ipsec-watchdog.sh
-CRONEOF
-chmod 644 /etc/cron.d/fguard-tunnel-watchdog
-chown root:root /etc/cron.d/fguard-tunnel-watchdog
-log "Tunnel watchdog scripts installed"
-
-systemctl start fguard
+systemctl start aegisguard
 sleep 3
 
 # MOTD
-FGUARD_VER=$(python3 -c "import json; print(json.load(open('/opt/fguard/version.json'))['version'])" 2>/dev/null || echo "1.0")
-cat > /etc/motd << MOTD
+cat > /etc/motd << 'MOTD'
 
   ╔══════════════════════════════════════════════════════╗
-  ║      FGUARD Network Security v${FGUARD_VER}           ║
+  ║           FGUARD UTC Network Security v1.0           ║
   ║                                                      ║
   ║  Web UI:  https://10.0.0.1:8080  (LAN only)          ║
-  ║  SSH:     ssh stelios@10.0.0.1   (LAN only)          ║
+  ║  SSH:     ssh admin@10.0.0.1     (LAN only)          ║
   ║                                                      ║
-  ║  First web sign-in must set a new admin password.    ║
+  ║  Default login: admin / admin                        ║
+  ║  Change password after first login!                  ║
   ╚══════════════════════════════════════════════════════╝
 
 MOTD
 
-STATUS=$(systemctl is-active fguard)
-log "FGUARD: $STATUS"
+STATUS=$(systemctl is-active aegisguard)
+log "FGUARD UTC: $STATUS"
 
 echo ""
 echo -e "${G}  ╔══════════════════════════════════════════════╗${NC}"
-echo -e "${G}  ║   FGUARD installed successfully!         ║${NC}"
+echo -e "${G}  ║   FGUARD UTC installed successfully!         ║${NC}"
 echo -e "${G}  ║                                              ║${NC}"
 echo -e "${G}  ║   Web UI: https://10.0.0.1:8080             ║${NC}"
-echo -e "${G}  ║   First sign-in must set a new admin password. ║${NC}"
+echo -e "${G}  ║   Login:  admin / admin                      ║${NC}"
 echo -e "${G}  ║                                              ║${NC}"
 echo -e "${G}  ║   Connect PC to ${LAN_IF} port              ║${NC}"
 echo -e "${G}  ╚══════════════════════════════════════════════╝${NC}"
