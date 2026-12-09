@@ -984,8 +984,14 @@ def _fw_ensure_insert(pos, table_args):
         run(["iptables", "-I", chain, str(pos)] + rest)
 
 
-def apply_vlans():
-    """Create/update 802.1Q VLAN subinterfaces for all enabled VLANs in DB."""
+def apply_vlans(persist=True):
+    """Create/update 802.1Q VLAN subinterfaces for all enabled VLANs in DB.
+
+    persist=True (UI Apply): may rewrite netplan/dhcp.
+    persist=False (HA failover): only bring VLAN ifaces/IPs up in RAM.
+    Never rewrite the parent LAN address — that would drop the node IP and
+    leave only the keepalived VIP (e.g. 10.16.0.254) on the interface.
+    """
     if not IS_LINUX:
         return False, "VLAN management is Linux only"
 
@@ -1029,10 +1035,14 @@ def apply_vlans():
         run(["ip", "link", "set", iface, "up"])
 
         if ip:
-            run(["ip", "addr", "flush", "dev", iface])
-            ok, _, err = run(["ip", "addr", "add", f"{ip}/{prefix}", "dev", iface])
-            if not ok:
-                errors.append(f"{iface} IP: {err}")
+            # Add the VLAN gateway IP if missing. Do not flush — flushing can
+            # race with keepalived VIP handling on related interfaces.
+            ok_has, out_has, _ = run(["ip", "-4", "addr", "show", "dev", iface])
+            want = "%s/%s" % (ip.split("/")[0], prefix)
+            if not ok_has or want.split("/")[0] not in (out_has or ""):
+                ok, _, err = run(["ip", "addr", "add", want, "dev", iface])
+                if not ok and "File exists" not in (err or ""):
+                    errors.append(f"{iface} IP: {err}")
 
         # Internet for this VLAN comes from the Outgoing policy, not a hidden accept.
 
@@ -1057,23 +1067,25 @@ def apply_vlans():
         for iso in isolated_ifaces:
             _fw_ensure(["FORWARD", "-i", lan, "-o", iso, "-j", "DROP"])
 
-    # Persist VLAN interfaces in netplan
-    _write_vlan_netplan(vlans, wan_if)
+    if persist:
+        # Persist VLAN interfaces in netplan only from explicit UI Apply.
+        # HA failover must never netplan-apply — that can strip the node LAN IP.
+        _write_vlan_netplan(vlans, wan_if)
 
-    # Single writer for dnsmasq — never overwrite fguard.conf here.
-    # A separate VLAN-only dump wipes dhcp-relay and AD DNS forwards.
-    write_dhcp_config()
+        # Single writer for dnsmasq — never overwrite fguard.conf here.
+        # A separate VLAN-only dump wipes dhcp-relay and AD DNS forwards.
+        write_dhcp_config()
 
-    # VLAN accepts are inserted at FORWARD #1. Put the app chain back in front
-    # of them. The chain returns every packet that is not a blocked app.
-    try:
-        from core import app_control
-        app_control.reseat_appblock()
-    except Exception:
-        pass
+        # VLAN accepts are inserted at FORWARD #1. Put the app chain back in front
+        # of them. The chain returns every packet that is not a blocked app.
+        try:
+            from core import app_control
+            app_control.reseat_appblock()
+        except Exception:
+            pass
 
-    # Save iptables
-    run(["netfilter-persistent", "save"])
+        # Save iptables
+        run(["netfilter-persistent", "save"])
 
     if errors:
         return False, f"Applied {applied}, errors: {errors}"

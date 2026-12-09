@@ -191,7 +191,7 @@ def test_failover_activates_vlan_and_vpn_on_master_only():
     assert "activate_failover_services" in source
     assert "demote_failover_services" in source
     assert "ensure_notify_script" in source
-    assert "apply_vlans" in source
+    assert "apply_vlans(persist=False)" in source
     assert "restore_tunnels_on_boot" in source
     assert "connect_tunnel" in source
     assert "start_server" in source
