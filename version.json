@@ -1,17 +1,17 @@
 {
-  "version": "1.0.89",
+  "version": "1.0.92",
   "date": "2026-12-09",
   "product": "FGUARD",
   "changelog": [
-    "Complete update: HA WAN VIP + SSL VIP + DNAT/mail on failover. Standalone firewall unchanged — cluster features only when HA is enabled.",
+    "Failover fix: BACKUP regenerates keepalived AEGIS_HA_WAN on Sync/promote so WAN VIP is Holding after MASTER dies (inbound VPN/mail via ISP forward).",
+    "Complete HA WAN VIP + SSL VIP + DNAT package. Standalone firewall unchanged — cluster features only when HA is enabled.",
     "BACKUP keeps WAN VIP; HA sync shares LAN/WAN VIP and auth without changing role.",
-    "SSL VPN over WAN VIP uses multihome only with HA WAN VIP (ISP NAT was dropping SSL replies; mail DNAT already worked).",
-    "MASTER promote re-applies firewall + DNAT so mail and other forwards keep working after failover.",
-    "WAN opens configured SSL/WireGuard listen ports; HA status warns if WAN VIP is not held.",
+    "SSL VPN over WAN VIP uses multihome only with HA WAN VIP.",
+    "MASTER promote re-applies firewall + DNAT for mail and other forwards.",
+    "WAN opens configured SSL/WireGuard listen ports; status warns if WAN VIP missing from keepalived.",
     "HA failover no longer strips the node LAN IP via netplan apply.",
     "HA policy clone includes VLAN/VPN; firewall.db role and license stay local.",
     "OTA picks the newest trusted mirror; UPDATE-FGUARD URL casing fixed.",
-    "HA SSH trust is MASTER-only; notify activates VLAN/VPN on failover.",
-    "Dashboard analyst view, email alerts, IPS exempt ports, Outgoing policy, service bypass."
+    "HA SSH trust is MASTER-only; notify activates VLAN/VPN on failover."
   ]
 }
