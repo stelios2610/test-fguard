@@ -1,13 +1,13 @@
 {
   "changelog": [
-    "HA failover: SSL/IPsec SNAT uses the LAN VIP, so clients still reach office servers after promote.",
-    "HA failover: site-to-site binds to the WAN VIP when HA is on, so tunnels follow the floating address.",
-    "HA failover: malformed sqlite on a peer no longer aborts promote/demote hooks.",
-    "SSL push routes SNAT to the LAN/VIP for local office nets instead of a bare MASQUERADE.",
-    "HA: MASTER/BACKUP priorities are corrected on Apply so a MASTER is never left at backup priority."
+    "HA boot: stale BACKUP demote no longer kills SSL/S2S after the node already holds the LAN VIP.",
+    "Site-to-site: call /usr/sbin/swanctl by absolute path so keepalived notify PATH cannot show ERROR.",
+    "Site-to-site: do not restart StrongSwan when applying tunnels if it is already running.",
+    "HA notify script exports a full PATH including /usr/sbin.",
+    "HA WAN VIP: optional unicast peer (ha_wan_peer_ip) so Hyper-V WAN no longer split-brains the floating address."
   ],
   "date": "2026-12-09",
-  "sha256": "270acb224b21c115e4e09666d9d2cde962ae7a3ffc605c08d351c7b8991c797d",
-  "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.93.zip",
-  "version": "1.0.93"
+  "sha256": "954ddb089d76a5353660b83b7eb15e8e736abfbeffe4b996a55c10e31bab5b5b",
+  "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.94.zip",
+  "version": "1.0.94"
 }

@@ -62,7 +62,8 @@ def _peer_nets():
                         nets.append(ipaddress.ip_network(host + "/32", strict=False))
                     except ValueError:
                         pass
-        ok, sas, _ = run(["swanctl", "--list-sas"], timeout=6)
+        swan = "/usr/sbin/swanctl" if os.path.isfile("/usr/sbin/swanctl") else "swanctl"
+        ok, sas, _ = run([swan, "--list-sas"], timeout=6)
         if ok:
             import re
             for found in re.findall(r"\d+\.\d+\.\d+\.\d+", sas or ""):

@@ -10,9 +10,16 @@ from core.platform import IS_LINUX, run
 from core.vpn_keygen import generate_wireguard_keypair, generate_wireguard_preshared_key
 
 BASE_DIR = os.path.dirname(os.path.dirname(__file__))
+SWANCTL_BIN = "/usr/sbin/swanctl"
 SWANCTL_CONF_DIR = "/etc/swanctl/conf.d"
 WG_CONF_DIR = "/etc/wireguard"
 BOV_CONF_DIR = os.path.join(BASE_DIR, "pki", "bov")
+
+
+def _swanctl(args, timeout=15):
+    """Call swanctl by absolute path — keepalived notify PATH often lacks /usr/sbin."""
+    exe = SWANCTL_BIN if os.path.isfile(SWANCTL_BIN) else "swanctl"
+    return run([exe] + list(args), timeout=timeout)
 
 _tunnel_processes = {}   # tunnel_id -> process
 _tunnel_statuses = {}    # tunnel_id -> "Up"|"Down"|"Error"|"Connecting"
@@ -228,11 +235,12 @@ def apply_ipsec_tunnels():
     if not IS_LINUX:
         return False, "IPSec management requires Linux"
 
-    ok_swanctl, _, _ = run(["which", "swanctl"])
-    if not ok_swanctl:
-        database.add_log("INFO", details="IPSec: installing strongswan...")
-        run(["apt-get", "install", "-y",
-             "strongswan", "strongswan-swanctl", "charon-systemd"], timeout=180)
+    if not os.path.isfile(SWANCTL_BIN):
+        ok_swanctl, _, _ = run(["which", "swanctl"])
+        if not ok_swanctl:
+            database.add_log("INFO", details="IPSec: installing strongswan...")
+            run(["apt-get", "install", "-y",
+                 "strongswan", "strongswan-swanctl", "charon-systemd"], timeout=180)
 
     tunnels = database.get_bov_tunnels()
     ipsec_tunnels = [t for t in tunnels if t["type"] in ("IKEv2", "IKEv1")]
@@ -257,8 +265,11 @@ def apply_ipsec_tunnels():
                 except Exception:
                     pass
 
-        run(["systemctl", "restart", "strongswan"])
-        ok, out, err = run(["swanctl", "--load-all"])
+        # Never bounce StrongSwan when already running — that drops live S2S.
+        active, _, _ = run(["systemctl", "is-active", "strongswan"])
+        if not active:
+            run(["systemctl", "start", "strongswan"])
+        ok, out, err = _swanctl(["--load-all"])
 
         pin_ipsec_nat_rules()
 
@@ -278,7 +289,7 @@ def apply_ipsec_tunnels():
 
 def connect_ipsec_tunnel(tunnel):
     name = tunnel["name"].replace(" ", "_")
-    ok, out, err = run(["swanctl", "--initiate", "--child", name], timeout=30)
+    ok, out, err = _swanctl(["--initiate", "--child", name], timeout=30)
     if ok:
         database.update_bov_tunnel(tunnel["id"], status="Up", last_up=datetime.now().isoformat())
         database.add_log("INFO", details=f"BOV IPSec UP: {tunnel['name']}")
@@ -289,7 +300,7 @@ def connect_ipsec_tunnel(tunnel):
 
 def disconnect_ipsec_tunnel(tunnel):
     name = tunnel["name"].replace(" ", "_")
-    ok, out, err = run(["swanctl", "--terminate", "--ike", name], timeout=15)
+    ok, out, err = _swanctl(["--terminate", "--ike", name], timeout=15)
     database.update_bov_tunnel(tunnel["id"], status="Down")
     database.add_log("INFO", details=f"BOV IPSec DOWN: {tunnel['name']}")
     return ok, out if ok else err
@@ -298,18 +309,18 @@ def disconnect_ipsec_tunnel(tunnel):
 def delete_ipsec_tunnel(tunnel):
     """Terminate SA, delete swanctl conf file, reload swanctl — no orphaned config."""
     name = tunnel["name"].replace(" ", "_")
-    run(["swanctl", "--terminate", "--ike", name], timeout=15)
+    _swanctl(["--terminate", "--ike", name], timeout=15)
     conf_path = os.path.join(SWANCTL_CONF_DIR, f"fguard-{name}.conf")
     if os.path.isfile(conf_path):
         os.remove(conf_path)
-    run(["swanctl", "--load-all"])
+    _swanctl(["--load-all"])
     database.update_bov_tunnel(tunnel["id"], status="Down")
     database.add_log("INFO", details=f"BOV IPSec DELETED: {tunnel['name']}")
     return True, "Deleted"
 
 
 def get_ipsec_status():
-    ok, out, _ = run(["swanctl", "--list-sas"])
+    ok, out, _ = _swanctl(["--list-sas"])
     return out if ok else "swanctl not available"
 
 
@@ -622,7 +633,7 @@ def restore_tunnels_on_boot():
                 os.chmod(conf_path, 0o600)
                 wrote = True
         if wrote:
-            run(["swanctl", "--load-all"])
+            _swanctl(["--load-all"])
         pin_ipsec_nat_rules()
 
     # WireGuard BOV: bring up + enable systemd so they survive future reboots
@@ -643,7 +654,7 @@ def refresh_live_status():
 
     Does not reload StrongSwan and does not mark a tunnel Down.
     """
-    ok, out, _ = run(["swanctl", "--list-sas"], timeout=8)
+    ok, out, _ = _swanctl(["--list-sas"], timeout=8)
     if not ok or not out:
         return
     for tunnel in database.get_bov_tunnels():

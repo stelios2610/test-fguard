@@ -56,6 +56,24 @@ HA_TRUST_MARKER = "fguard-ha-master"
 # keepalived config generation
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def _iface_primary_ipv4(iface, exclude=None):
+    """First non-VIP IPv4 on iface — used as VRRP unicast source."""
+    exclude = {str(x).strip() for x in (exclude or []) if x}
+    if not iface:
+        return ""
+    ok, out, _ = run(["ip", "-4", "-o", "addr", "show", "dev", iface], timeout=5)
+    if not ok:
+        return ""
+    for line in (out or "").splitlines():
+        parts = line.split()
+        if "inet" not in parts:
+            continue
+        addr = parts[parts.index("inet") + 1].split("/")[0].strip()
+        if addr and addr not in exclude:
+            return addr
+    return ""
+
+
 def write_keepalived_config():
     """Generate /etc/keepalived/keepalived.conf from DB settings."""
     cfg = database.get_ha_config()
@@ -69,6 +87,10 @@ def write_keepalived_config():
     wan_iface   = (cfg.get("wan_interface") or "").strip()
     wan_vip     = (cfg.get("wan_virtual_ip") or "").strip()
     wan_mask    = int(cfg.get("wan_virtual_ip_mask") or 24)
+    wan_peer_ip = (
+        (cfg.get("wan_peer_ip") or "").strip()
+        or (database.get_setting("ha_wan_peer_ip", "") or "").strip()
+    )
     if wan_vip and not wan_iface:
         wan_iface = (database.get_setting("wan_interface", "") or "").strip()
         if wan_iface:
@@ -125,6 +147,16 @@ def write_keepalived_config():
     if wan_vip and wan_iface:
         # Second VRRP instance on WAN — shared external IP for inbound VPN.
         # Notify stays on the LAN instance only so activate/demote runs once.
+        # Hyper-V / cloud WAN often drops VRRP multicast — use unicast when peer known.
+        local_wan = _iface_primary_ipv4(wan_iface, exclude=[wan_vip])
+        wan_unicast = ""
+        if wan_peer_ip and local_wan and wan_peer_ip != local_wan:
+            wan_unicast = f"""
+    unicast_src_ip {local_wan}
+    unicast_peer {{
+        {wan_peer_ip}
+    }}
+"""
         wan_block = f"""
 vrrp_instance AEGIS_HA_WAN {{
     state {role}
@@ -133,7 +165,7 @@ vrrp_instance AEGIS_HA_WAN {{
     priority {priority}
     advert_int {advert}
     {preempt}
-
+{wan_unicast}
     authentication {{
         auth_type PASS
         auth_pass {auth_pass[:8]}
@@ -240,6 +272,8 @@ def _write_notify_script():
 # FGUARD VRRP notify script
 # Called by keepalived on state change
 # Args: $1=instance $2=state $3=priority
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 TYPE=$1
 NAME=$2
@@ -656,6 +690,19 @@ def _materialize_ssl_vpn_pki(cfg):
 def demote_failover_services():
     """Standby / FAULT: drop VPN daemons and VLAN IPs so the active MASTER owns them."""
     from core import bov_manager, network_manager, ssl_vpn
+
+    # Boot race: keepalived enters BACKUP(init) then MASTER. A slow BACKUP
+    # demote must not kill VPN after we already hold the LAN VIP as MASTER.
+    try:
+        cfg = database.get_ha_config() or {}
+        lan_vip = (cfg.get("virtual_ip") or "").strip().split("/")[0]
+        if lan_vip:
+            ok, out, _ = run(["ip", "-4", "addr", "show"], timeout=5)
+            if ok and ("inet %s/" % lan_vip) in (out or ""):
+                _ha_log("INFO", "HA: skip demote — LAN VIP %s still held" % lan_vip)
+                return
+    except Exception:
+        pass
 
     # Drop a WAN VIP we may have force-added on promote; VRRP also clears its own.
     try:
