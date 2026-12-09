@@ -222,10 +222,12 @@ systemctl disable ssh.socket 2>/dev/null || true
 # Remove any ListenAddress restrictions — let sshd bind 0.0.0.0 (iptables handles WAN block)
 sed -i '/^ListenAddress/d' /etc/ssh/sshd_config.d/50-cloud-init.conf 2>/dev/null || true
 sed -i '/^ListenAddress/d' /etc/ssh/sshd_config
-# Disable root login
-sed -i 's/^#*PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
+# Root password login stays off; HA policy sync needs root key login on LAN.
+sed -i 's/^#*PermitRootLogin.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config
+mkdir -p /etc/ssh/sshd_config.d
+printf 'PermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/99-fguard-ha.conf
 systemctl restart ssh
-log "SSH hardened: WAN blocked via iptables, LAN always accessible (PermitRootLogin no)"
+log "SSH hardened: WAN blocked via iptables, root key login only (for HA sync)"
 
 # fail2ban — brute-force protection for SSH
 DEBIAN_FRONTEND=noninteractive apt-get install -y fail2ban > /dev/null 2>&1 || true

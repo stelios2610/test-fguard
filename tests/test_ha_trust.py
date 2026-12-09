@@ -136,3 +136,14 @@ def test_ui_and_api_have_no_watchguard_branding():
     for path in ("web/templates/ha.html", "web/api.py", "version.json"):
         with open(path, "r", encoding="utf-8") as handle:
             assert "WatchGuard" not in handle.read(), path
+
+
+def test_ha_enables_root_key_login_for_sync():
+    with open("core/ha_manager.py", "r", encoding="utf-8") as handle:
+        source = handle.read()
+    assert "ensure_root_key_login" in source
+    assert "PermitRootLogin prohibit-password" in source
+    with open("install.sh", "r", encoding="utf-8") as handle:
+        install = handle.read()
+    assert "PermitRootLogin prohibit-password" in install
+    assert "PermitRootLogin no" not in install

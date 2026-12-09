@@ -497,6 +497,55 @@ def ensure_local_ssh_identity():
         return parse_ssh_pubkey(handle.read())
 
 
+def ensure_root_key_login():
+    """Allow root SSH with keys only. Installs used PermitRootLogin no, which breaks HA sync."""
+    if not IS_LINUX:
+        return False
+    conf = "/etc/ssh/sshd_config"
+    drop_in_dir = "/etc/ssh/sshd_config.d"
+    drop_in = os.path.join(drop_in_dir, "99-fguard-ha.conf")
+    changed = False
+    try:
+        if os.path.isfile(conf):
+            with open(conf, "r", encoding="utf-8") as handle:
+                text = handle.read()
+            updated = []
+            found = False
+            for line in text.splitlines():
+                stripped = line.strip()
+                if stripped.lower().startswith("permitrootlogin"):
+                    found = True
+                    if "prohibit-password" not in stripped.lower() and "without-password" not in stripped.lower():
+                        updated.append("PermitRootLogin prohibit-password")
+                        changed = True
+                    else:
+                        updated.append(line)
+                else:
+                    updated.append(line)
+            if not found:
+                updated.append("PermitRootLogin prohibit-password")
+                changed = True
+            if changed:
+                with open(conf, "w", encoding="utf-8") as handle:
+                    handle.write("\n".join(updated) + "\n")
+        os.makedirs(drop_in_dir, exist_ok=True)
+        desired = "PermitRootLogin prohibit-password\n"
+        current = ""
+        if os.path.isfile(drop_in):
+            with open(drop_in, "r", encoding="utf-8") as handle:
+                current = handle.read()
+        if current != desired:
+            with open(drop_in, "w", encoding="utf-8") as handle:
+                handle.write(desired)
+            changed = True
+        if changed:
+            run(["systemctl", "reload", "ssh"], timeout=20)
+            run(["systemctl", "reload", "sshd"], timeout=20)
+    except Exception:
+        return False
+    return changed
+
+
 def install_authorized_pubkey(pubkey):
     """Append a peer public key to root authorized_keys when it is new."""
     line = parse_ssh_pubkey(pubkey)
@@ -513,6 +562,7 @@ def install_authorized_pubkey(pubkey):
     for raw in existing.splitlines():
         parts = raw.strip().split()
         if len(parts) >= 2 and parts[1] == blob:
+            ensure_root_key_login()
             return False, "SSH trust already installed"
     with open(AUTHORIZED_KEYS, "a", encoding="utf-8") as handle:
         if existing and not existing.endswith("\n"):
@@ -522,6 +572,7 @@ def install_authorized_pubkey(pubkey):
         os.chmod(AUTHORIZED_KEYS, 0o600)
     except OSError:
         pass
+    ensure_root_key_login()
     return True, "SSH trust installed"
 
 
@@ -638,12 +689,14 @@ def ensure_peer_ssh_access(peer_ip, auth_pass="", host_key=""):
     key = ensure_peer_host_key(peer, host_key)
     write_known_hosts(peer, key)
     ensure_local_ssh_identity()
+    ensure_root_key_login()
     if peer_ssh_ready(peer):
         return key, "SSH trust already works"
     _, message = push_peer_trust(peer, auth_pass)
     if not peer_ssh_ready(peer):
         raise ValueError(
-            "Peer accepted the SSH key but login still failed. Check that root SSH is allowed on %s."
+            "Peer accepted the SSH key but login still failed. "
+            "On %s allow root key login: PermitRootLogin prohibit-password, then Save again."
             % peer
         )
     return key, message
