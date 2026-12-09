@@ -252,24 +252,25 @@ if [ -x "${BASE_DIR}/venv/bin/python" ]; then
     fi
 fi
 
-# ── v1.0.76: HA needs root key login. Old installs used PermitRootLogin no. ─
-# OTA never re-ran install.sh, so sshd stayed closed for root even after
-# the master installed its public key. Allow root with keys only (not password).
+# ── v1.0.77: HA needs root key login. Old installs used PermitRootLogin no. ─
+# OpenSSH keeps the FIRST PermitRootLogin it sees. Ubuntu Includes
+# sshd_config.d/*.conf first, so cloud-init's "PermitRootLogin no" beat our
+# later zz-*.conf. Patch every config file, then put 00-fguard-ha.conf first.
 systemctl stop ssh.socket 2>/dev/null || true
 systemctl disable ssh.socket 2>/dev/null || true
 sed -i '/^ListenAddress/d' /etc/ssh/sshd_config.d/50-cloud-init.conf 2>/dev/null || true
 sed -i '/^ListenAddress/d' /etc/ssh/sshd_config 2>/dev/null || true
-if [ -f /etc/ssh/sshd_config ]; then
-    if grep -qiE '^[[:space:]]*PermitRootLogin[[:space:]]+' /etc/ssh/sshd_config; then
-        sed -i -E 's/^[[:space:]]*#?PermitRootLogin.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config
-    else
-        printf '\nPermitRootLogin prohibit-password\n' >> /etc/ssh/sshd_config
-    fi
-fi
 mkdir -p /etc/ssh/sshd_config.d
-# Lexically last drop-in wins over older cloud-init "PermitRootLogin no".
-printf 'PermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/zz-fguard-ha.conf
-# Remove older conflicting drop-ins we may have written.
-rm -f /etc/ssh/sshd_config.d/99-fguard-ha.conf 2>/dev/null || true
-systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true
+shopt -s nullglob
+for conf in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do
+    [ -f "$conf" ] || continue
+    if grep -qiE '^[[:space:]]*#?PermitRootLogin[[:space:]]+' "$conf"; then
+        sed -i -E 's/^[[:space:]]*#?PermitRootLogin.*/PermitRootLogin prohibit-password/' "$conf"
+    fi
+done
+shopt -u nullglob
+printf 'PermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/00-fguard-ha.conf
+rm -f /etc/ssh/sshd_config.d/99-fguard-ha.conf /etc/ssh/sshd_config.d/zz-fguard-ha.conf 2>/dev/null || true
+sshd -t 2>/dev/null || true
+systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true
 

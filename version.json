@@ -1,22 +1,22 @@
 {
-  "version": "1.0.76",
+  "version": "1.0.77",
   "date": "2026-12-09",
   "product": "FGUARD",
   "changelog": [
-    "Post-update sets PermitRootLogin prohibit-password so HA policy sync can use root SSH keys. Old installs kept PermitRootLogin no after OTA because install.sh does not run again.",
-    "MASTER HA Save always stores settings first, then creates the SSH key and installs trust on the backup. A temporary SSH failure no longer blocks Save; Apply/Sync retries trust.",
-    "HA SSH trust and policy push are MASTER-only. BACKUP Save no longer reads host keys or starts sync, and firewall.db is never rsynced so the backup cannot inherit MASTER role.",
-    "On MASTER HA Save, SSH login trust is installed automatically with the shared Auth Password. No ssh-copy-id and no pasting of host keys.",
-    "HA wording is FGUARD-only. Policy clone keeps the backup looking like the master while the backup keeps its own role, password, and license.",
-    "HA can clone the master policy. Apply/Start on MASTER turns on full policy sync and starts session sync when conntrackd is available.",
+    "Fix HA SSH on old installs for real: OpenSSH uses the first PermitRootLogin, so cloud-init no was beating our later drop-in. post-update now rewrites every sshd config file and writes 00-fguard-ha.conf.",
+    "Post-update sets PermitRootLogin prohibit-password so HA policy sync can use root SSH keys.",
+    "MASTER HA Save always stores settings first, then creates the SSH key and installs trust on the backup.",
+    "HA SSH trust and policy push are MASTER-only. firewall.db is never rsynced.",
+    "On MASTER HA Save, SSH login trust is installed automatically with the shared Auth Password.",
+    "HA wording is FGUARD-only.",
+    "HA can clone the master policy and start session sync when conntrackd is available.",
     "HA no longer goes FAULT when the box runs as aegisguard instead of fguard.",
-    "OTA packages include the full runtime root files so the web service keeps starting after an update.",
+    "OTA packages include the full runtime root files.",
     "Fresh install pulls AegisGuard main.",
     "Dashboard is a FireWatch-style analyst view.",
     "Email alerts work from Settings.",
     "Traffic has IPS exempt ports for custom TCP services.",
     "Internet is allowed by the Outgoing policy.",
-    "A new installation does not add Default Block All OUT.",
     "A firewall rule can leave one device out of Web Filter, Application Control, or both."
   ]
 }

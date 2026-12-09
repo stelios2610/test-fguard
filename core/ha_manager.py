@@ -499,38 +499,59 @@ def ensure_local_ssh_identity():
         return parse_ssh_pubkey(handle.read())
 
 
+def _rewrite_permit_root_login(path):
+    """Force PermitRootLogin prohibit-password in one sshd config file."""
+    if not os.path.isfile(path):
+        return False
+    with open(path, "r", encoding="utf-8") as handle:
+        lines = handle.read().splitlines()
+    updated = []
+    found = False
+    changed = False
+    for line in lines:
+        raw = line.strip()
+        active = raw[1:].strip() if raw.startswith("#") else raw
+        if active.lower().startswith("permitrootlogin"):
+            found = True
+            if raw.startswith("#") or (
+                "prohibit-password" not in active.lower()
+                and "without-password" not in active.lower()
+            ):
+                updated.append("PermitRootLogin prohibit-password")
+                changed = True
+            else:
+                updated.append("PermitRootLogin prohibit-password")
+                if line.strip() != "PermitRootLogin prohibit-password":
+                    changed = True
+        else:
+            updated.append(line)
+    if not found and os.path.basename(path) == "sshd_config":
+        updated.append("PermitRootLogin prohibit-password")
+        changed = True
+    if changed:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(updated) + "\n")
+    return changed
+
+
 def ensure_root_key_login():
-    """Allow root SSH with keys only. Installs used PermitRootLogin no, which breaks HA sync."""
+    """Allow root SSH with keys only. OpenSSH uses the FIRST PermitRootLogin."""
     if not IS_LINUX:
         return False
     conf = "/etc/ssh/sshd_config"
     drop_in_dir = "/etc/ssh/sshd_config.d"
-    drop_in = os.path.join(drop_in_dir, "zz-fguard-ha.conf")
+    drop_in = os.path.join(drop_in_dir, "00-fguard-ha.conf")
     changed = False
     try:
-        if os.path.isfile(conf):
-            with open(conf, "r", encoding="utf-8") as handle:
-                text = handle.read()
-            updated = []
-            found = False
-            for line in text.splitlines():
-                stripped = line.strip()
-                if stripped.lower().startswith("permitrootlogin"):
-                    found = True
-                    if "prohibit-password" not in stripped.lower() and "without-password" not in stripped.lower():
-                        updated.append("PermitRootLogin prohibit-password")
-                        changed = True
-                    else:
-                        updated.append(line)
-                else:
-                    updated.append(line)
-            if not found:
-                updated.append("PermitRootLogin prohibit-password")
-                changed = True
-            if changed:
-                with open(conf, "w", encoding="utf-8") as handle:
-                    handle.write("\n".join(updated) + "\n")
         os.makedirs(drop_in_dir, exist_ok=True)
+        if _rewrite_permit_root_login(conf):
+            changed = True
+        if os.path.isdir(drop_in_dir):
+            for name in sorted(os.listdir(drop_in_dir)):
+                if not name.endswith(".conf"):
+                    continue
+                if _rewrite_permit_root_login(os.path.join(drop_in_dir, name)):
+                    changed = True
         desired = "PermitRootLogin prohibit-password\n"
         current = ""
         if os.path.isfile(drop_in):
@@ -540,16 +561,18 @@ def ensure_root_key_login():
             with open(drop_in, "w", encoding="utf-8") as handle:
                 handle.write(desired)
             changed = True
-        old_drop_in = os.path.join(drop_in_dir, "99-fguard-ha.conf")
-        if os.path.isfile(old_drop_in):
-            try:
-                os.remove(old_drop_in)
-                changed = True
-            except OSError:
-                pass
+        for stale in ("99-fguard-ha.conf", "zz-fguard-ha.conf"):
+            stale_path = os.path.join(drop_in_dir, stale)
+            if os.path.isfile(stale_path):
+                try:
+                    os.remove(stale_path)
+                    changed = True
+                except OSError:
+                    pass
         if changed:
-            run(["systemctl", "reload", "ssh"], timeout=20)
-            run(["systemctl", "reload", "sshd"], timeout=20)
+            run(["sshd", "-t"], timeout=10)
+            run(["systemctl", "restart", "ssh"], timeout=20)
+            run(["systemctl", "restart", "sshd"], timeout=20)
     except Exception:
         return False
     return changed
