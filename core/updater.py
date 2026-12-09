@@ -18,15 +18,16 @@ LOCAL_VERSION_FILE = os.path.join(BASE_DIR, "version.json")
 UPDATES_DIR = os.path.join(BASE_DIR, "updates")
 PENDING_DIR = os.path.join(UPDATES_DIR, "pending")
 
-# Primary: GitHub raw AegisGuard (cdn.jsdelivr.net @main has been stuck on old
-# version.json even after purge). Fastly jsDelivr next; generic cdn.jsdelivr last.
-# Fallbacks only if primary fails. UPDATE-FGUARD path is case-sensitive.
+# Newest trusted manifest wins across mirrors.
+# test-fguard CDN first — AegisGuard@main on cdn.jsdelivr.net stays stuck on 1.0.87
+# even after purge (MISS still returns old bytes). Keep AegisGuard raw/Fastly too.
 UPDATE_REPO_CANDIDATES = (
+    "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main",
+    "https://fastly.jsdelivr.net/gh/stelios2610/test-fguard@main",
+    "https://raw.githubusercontent.com/stelios2610/test-fguard/main",
     "https://raw.githubusercontent.com/stelios2610/AegisGuard/main",
     "https://fastly.jsdelivr.net/gh/stelios2610/AegisGuard@main",
     "https://cdn.jsdelivr.net/gh/stelios2610/AegisGuard@main",
-    "https://raw.githubusercontent.com/stelios2610/Updates-FGUARD/main",
-    "https://fastly.jsdelivr.net/gh/stelios2610/Updates-FGUARD@main",
 )
 UPDATE_REPO_RAW = UPDATE_REPO_CANDIDATES[0]
 VERSION_URL = f"{UPDATE_REPO_RAW}/version.json"
@@ -94,12 +95,11 @@ def _fetch(url):
 def fetch_trusted_manifest():
     """Download version.json and version.json.sig. Refuse an unsigned manifest.
 
-    Primary CDN (AegisGuard@main) wins when it verifies. Fallback mirrors are
-    only used if primary fails — raw/GitHub can stay stale after a republish.
+    Checks every mirror and keeps the newest trusted manifest so a stuck
+    AegisGuard jsDelivr edge (old 1.0.87) cannot hide test-fguard/raw 1.0.9x.
     """
     errors = []
-    primary = UPDATE_REPO_CANDIDATES[0]
-    fallback_best = None  # (version_tuple, trusted, document, signature)
+    best = None  # (version_tuple, trusted, document, signature)
     for base in UPDATE_REPO_CANDIDATES:
         version_url = base + "/version.json"
         signature_url = version_url + ".sig"
@@ -114,14 +114,12 @@ def fetch_trusted_manifest():
             signature = parse_signature(signature_bytes)
             trusted = manifest_trusted(document, signature)
             ver = _version_tuple(trusted.get("version", "0.0.0"))
-            if base == primary:
-                return trusted, document, signature
-            if fallback_best is None or ver > fallback_best[0]:
-                fallback_best = (ver, trusted, document, signature)
+            if best is None or ver > best[0]:
+                best = (ver, trusted, document, signature)
         except Exception as exc:
             errors.append("%s: %s" % (base.rsplit("/", 2)[-2], exc))
-    if fallback_best:
-        return fallback_best[1], fallback_best[2], fallback_best[3]
+    if best:
+        return best[1], best[2], best[3]
     raise RuntimeError("update check failed (%s)" % "; ".join(errors))
 
 
