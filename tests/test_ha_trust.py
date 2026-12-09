@@ -143,14 +143,29 @@ def test_ha_enables_root_key_login_for_sync():
         source = handle.read()
     assert "ensure_root_key_login" in source
     assert "PermitRootLogin prohibit-password" in source
+    assert "00-fguard-ha.conf" in source
     with open("install.sh", "r", encoding="utf-8") as handle:
         install = handle.read()
     assert "PermitRootLogin prohibit-password" in install
+    assert "00-fguard-ha.conf" in install
     assert "PermitRootLogin no" not in install
     with open("build/post-update.sh", "r", encoding="utf-8") as handle:
         post = handle.read()
-    assert "zz-fguard-ha.conf" in post
+    assert "00-fguard-ha.conf" in post
     assert "PermitRootLogin prohibit-password" in post
+    assert "sshd_config.d/*.conf" in post
+
+
+def test_rewrite_permit_root_login_overrides_no(tmp_path):
+    from core.ha_manager import _rewrite_permit_root_login
+
+    path = tmp_path / "50-cloud-init.conf"
+    path.write_text("PermitRootLogin no\nPasswordAuthentication yes\n")
+    assert _rewrite_permit_root_login(str(path)) is True
+    text = path.read_text()
+    assert "PermitRootLogin prohibit-password" in text
+    assert "PermitRootLogin no" not in text
+
 
 
 def test_ssh_trust_and_sync_are_master_only():

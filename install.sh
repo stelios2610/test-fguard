@@ -225,7 +225,15 @@ sed -i '/^ListenAddress/d' /etc/ssh/sshd_config
 # Root password login stays off; HA policy sync needs root key login on LAN.
 sed -i 's/^#*PermitRootLogin.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config
 mkdir -p /etc/ssh/sshd_config.d
-printf 'PermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/zz-fguard-ha.conf
+# OpenSSH keeps the first PermitRootLogin; patch drop-ins then write 00-*.
+for conf in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do
+    [ -f "$conf" ] || continue
+    if grep -qiE '^[[:space:]]*#?PermitRootLogin[[:space:]]+' "$conf"; then
+        sed -i -E 's/^[[:space:]]*#?PermitRootLogin.*/PermitRootLogin prohibit-password/' "$conf"
+    fi
+done
+printf 'PermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/00-fguard-ha.conf
+rm -f /etc/ssh/sshd_config.d/99-fguard-ha.conf /etc/ssh/sshd_config.d/zz-fguard-ha.conf 2>/dev/null || true
 systemctl restart ssh
 log "SSH hardened: WAN blocked via iptables, root key login only (for HA sync)"
 
