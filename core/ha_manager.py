@@ -24,6 +24,17 @@ from core.platform import IS_LINUX, run
 KEEPALIVED_CONF = "/etc/keepalived/keepalived.conf"
 KEEPALIVED_D    = "/etc/keepalived/keepalived.d"
 NOTIFY_SCRIPT   = "/etc/keepalived/fguard-notify.sh"
+
+
+def _ha_log(level, details):
+    """Best-effort DB log — never abort failover if sqlite is malformed."""
+    try:
+        database.add_log(level, details=details)
+    except Exception:
+        try:
+            run(["logger", "-t", "fguard-ha", "%s %s" % (level, details)], timeout=3)
+        except Exception:
+            pass
 CHECK_SCRIPT    = "/etc/keepalived/fguard-ha-check.sh"
 KNOWN_HOSTS     = "/etc/fguard/ha_known_hosts"
 SSH_DIR         = "/root/.ssh"
@@ -610,11 +621,12 @@ def activate_failover_services():
     except Exception as exc:
         database.add_log("WARN", details="HA MASTER SSL datapath failed: %s" % exc)
 
-    tunnels = database.get_bov_tunnels()
-    database.add_log(
-        "WARN",
-        details="HA: became MASTER — VLAN/VPN/NAT activated (%d tunnels)" % len(tunnels),
-    )
+    try:
+        tunnels = database.get_bov_tunnels()
+        n = len(tunnels)
+    except Exception:
+        n = -1
+    _ha_log("WARN", "HA: became MASTER — VLAN/VPN/NAT activated (%d tunnels)" % n)
 
 
 def _materialize_ssl_vpn_pki(cfg):
@@ -672,9 +684,9 @@ def demote_failover_services():
     try:
         network_manager.release_vlan_addresses()
     except Exception as exc:
-        database.add_log("WARN", details="HA BACKUP VLAN release failed: %s" % exc)
+        _ha_log("WARN", "HA BACKUP VLAN release failed: %s" % exc)
 
-    database.add_log("INFO", details="HA: became BACKUP — VLAN/VPN demoted")
+    _ha_log("INFO", "HA: became BACKUP — VLAN/VPN demoted")
 
 
 def get_ha_status():

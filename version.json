@@ -1,13 +1,13 @@
 {
   "changelog": [
-    "HA: MASTER/BACKUP priorities are corrected on Apply so a MASTER is never left at backup priority.",
-    "HA notify uses the configured WAN interface for NAT, not a hard-coded eth0.",
-    "HA sync keeps license.key / licenses.csv local on each node (with firewall.db).",
-    "SSL VPN: restore tun FORWARD/NAT/push-routes after firewall sync so clients connect and reach LAN/internet.",
-    "HA WAN VIP refresh no longer runs a full firewall sync that blackholed SSL client traffic."
+    "HA failover: SSL/IPsec SNAT uses the LAN VIP, so clients still reach office servers after promote.",
+    "HA failover: site-to-site binds to the WAN VIP when HA is on, so tunnels follow the floating address.",
+    "HA failover: malformed sqlite on a peer no longer aborts promote/demote hooks.",
+    "SSL push routes SNAT to the LAN/VIP for local office nets instead of a bare MASQUERADE.",
+    "HA: MASTER/BACKUP priorities are corrected on Apply so a MASTER is never left at backup priority."
   ],
   "date": "2026-12-09",
-  "sha256": "904416836419f2b3765d522c78fb088f6fdb85a8c366c6b45d5a7c5c1b262f3a",
-  "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.92.zip",
-  "version": "1.0.92"
+  "sha256": "270acb224b21c115e4e09666d9d2cde962ae7a3ffc605c08d351c7b8991c797d",
+  "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.93.zip",
+  "version": "1.0.93"
 }

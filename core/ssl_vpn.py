@@ -494,6 +494,14 @@ def ensure_ssl_vpn_datapath():
 
 
 def _get_lan_ip() -> str:
+    # Prefer the HA LAN VIP so SSL/IPsec SNAT stays valid after failover.
+    try:
+        ha = database.get_ha_config() or {}
+        vip = (ha.get("virtual_ip") or "").strip().split("/")[0]
+        if int(ha.get("enabled") or 0) == 1 and vip:
+            return vip
+    except Exception:
+        pass
     try:
         conn = database.get_connection()
         row = conn.execute("SELECT ip_address FROM vlans WHERE vlan_id=10 LIMIT 1").fetchone()
@@ -540,8 +548,19 @@ def apply_push_route_rules(network: str, netmask: str):
     except Exception:
         ipsec_peer = False
     if not ipsec_peer:
-        run(["iptables", "-t", "nat", "-I", "POSTROUTING",
+        # Local office LANs: SNAT to LAN/VIP so servers reply via the firewall.
+        # Bare MASQUERADE can leave SSL clients unable to reach 10.16.x / eth2.
+        lan_ip = _get_lan_ip()
+        run(["iptables", "-t", "nat", "-D", "POSTROUTING",
              "-s", vpn_net, "-d", cidr, "-j", "MASQUERADE"])
+        if lan_ip:
+            run(["iptables", "-t", "nat", "-D", "POSTROUTING",
+                 "-s", vpn_net, "-d", cidr, "-j", "SNAT", "--to-source", lan_ip])
+            run(["iptables", "-t", "nat", "-I", "POSTROUTING",
+                 "-s", vpn_net, "-d", cidr, "-j", "SNAT", "--to-source", lan_ip])
+        else:
+            run(["iptables", "-t", "nat", "-I", "POSTROUTING",
+                 "-s", vpn_net, "-d", cidr, "-j", "MASQUERADE"])
     try:
         from core.bov_manager import pin_ipsec_nat_rules
         pin_ipsec_nat_rules()

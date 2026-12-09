@@ -84,10 +84,20 @@ def _write_swanctl_conf(tunnel):
     dpd_delay  = tunnel.get("dpd_interval", 30)
     dpd_action = "restart" if tunnel.get("dpd_enabled", 1) else "none"
 
+    # Prefer HA WAN VIP so site-to-site follows the floating address on failover.
+    local_addrs_line = ""
+    try:
+        ha = database.get_ha_config() or {}
+        wan_vip = (ha.get("wan_virtual_ip") or "").strip().split("/")[0]
+        if int(ha.get("enabled") or 0) == 1 and wan_vip:
+            local_addrs_line = f"        local_addrs = {wan_vip}\n"
+    except Exception:
+        local_addrs_line = ""
+
     return f"""connections {{
     {name} {{
         remote_addrs = {remote_gw}
-        encap = {encap}
+{local_addrs_line}        encap = {encap}
         dpd_delay = {dpd_delay}s
         local {{
             auth = psk
@@ -130,6 +140,14 @@ def _vpn_cidr():
 
 
 def _lan_ip_for_tunnel(tunnel):
+    # With HA, always SNAT as the floating LAN VIP — never the node-local .1/.2.
+    try:
+        ha = database.get_ha_config() or {}
+        vip = (ha.get("virtual_ip") or "").strip().split("/")[0]
+        if int(ha.get("enabled") or 0) == 1 and vip:
+            return vip
+    except Exception:
+        pass
     gw = (tunnel.get("local_gateway") or "").strip().split("/")[0]
     if gw:
         return gw
