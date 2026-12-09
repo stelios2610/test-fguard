@@ -182,7 +182,7 @@ def test_fetch_trusted_manifest_keeps_newest_mirror(monkeypatch, tmp_path):
             "sha256": "ab" * 32,
         },
         "https://mirror-new.example/version.json": {
-            "version": "1.0.92",
+            "version": "1.0.90",
             "date": "2026-12-09",
             "changelog": ["newest"],
             "url": "https://example.com/new.zip",
@@ -199,4 +199,4 @@ def test_fetch_trusted_manifest_keeps_newest_mirror(monkeypatch, tmp_path):
 
     monkeypatch.setattr(updater, "_fetch", fake_fetch)
     trusted, _document, _sig = updater.fetch_trusted_manifest()
-    assert trusted["version"] == "1.0.92"
+    assert trusted["version"] == "1.0.90"
