@@ -52,3 +52,98 @@ def test_source_does_not_disable_host_key_checking():
     with open("core/ha_manager.py", "r", encoding="utf-8") as handle:
         source = handle.read()
     assert "StrictHostKeyChecking=no" not in source
+
+
+def test_ha_health_check_accepts_legacy_aegisguard_unit():
+    with open("core/ha_manager.py", "r", encoding="utf-8") as handle:
+        source = handle.read()
+    assert "fguard-ha-check.sh" in source
+    assert "systemctl is-active --quiet fguard" in source
+    assert "systemctl is-active --quiet aegisguard" in source
+    assert 'script "/usr/bin/systemctl is-active fguard"' not in source
+
+
+def test_policy_clone_uses_peer_fallback_and_policy_import_reload():
+    with open("core/ha_manager.py", "r", encoding="utf-8") as handle:
+        source = handle.read()
+    assert 'cfg.get("sync_peer") or cfg.get("peer_ip")' in source
+    assert "import_policy_on_backup" in source
+    assert 'database.set_setting("ha_full_policy", "1")' in source
+    assert "Synced full policy clone" in source
+    assert "WatchGuard" not in source
+
+
+def test_peer_host_key_can_be_discovered_from_keyscan_output():
+    from core.ha_manager import parse_host_key
+    line = "10.16.0.2 ssh-ed25519 " + HOST_KEY.split()[1]
+    keytype, blob = parse_host_key(line)
+    assert keytype == "ssh-ed25519"
+    assert blob == HOST_KEY.split()[1]
+
+
+def test_ensure_peer_host_key_keeps_a_pasted_key(monkeypatch):
+    from core import ha_manager
+
+    def boom(_peer):
+        raise AssertionError("keyscan should not run when a key was pasted")
+
+    monkeypatch.setattr(ha_manager, "fetch_peer_host_key", boom)
+    got = ha_manager.ensure_peer_host_key("10.16.0.2", HOST_KEY)
+    assert got.startswith("ssh-ed25519 ")
+
+
+def test_auth_pass_matches_rejects_default_and_mismatch():
+    from core.ha_manager import DEFAULT_VRRP_PASSWORD, auth_pass_matches
+
+    assert auth_pass_matches("secret1", "secret1")
+    assert not auth_pass_matches("secret1", "secret2")
+    assert not auth_pass_matches(DEFAULT_VRRP_PASSWORD, DEFAULT_VRRP_PASSWORD)
+    assert not auth_pass_matches("", "secret1")
+
+
+def test_parse_ssh_pubkey_keeps_ed25519_blob():
+    from core.ha_manager import parse_ssh_pubkey
+
+    line = parse_ssh_pubkey(HOST_KEY)
+    assert line.startswith("ssh-ed25519 ")
+    assert HOST_KEY.split()[1] in line
+
+
+def test_accept_peer_trust_requires_matching_auth(monkeypatch, tmp_path):
+    from core import ha_manager
+
+    monkeypatch.setattr(ha_manager, "IS_LINUX", True)
+    monkeypatch.setattr(ha_manager, "SSH_DIR", str(tmp_path / "ssh"))
+    monkeypatch.setattr(ha_manager, "AUTHORIZED_KEYS", str(tmp_path / "ssh" / "authorized_keys"))
+    monkeypatch.setattr(
+        ha_manager.database,
+        "get_ha_config",
+        lambda: {"auth_pass": "cluster-secret"},
+    )
+    msg = ha_manager.accept_peer_trust("cluster-secret", HOST_KEY)
+    assert "SSH trust" in msg
+    text = (tmp_path / "ssh" / "authorized_keys").read_text()
+    assert HOST_KEY.split()[1] in text
+    try:
+        ha_manager.accept_peer_trust("wrong", HOST_KEY)
+    except ValueError as exc:
+        assert "Auth Password" in str(exc) or "auth" in str(exc).lower()
+    else:
+        raise AssertionError("bad auth password was accepted")
+
+
+def test_ui_and_api_have_no_watchguard_branding():
+    for path in ("web/templates/ha.html", "web/api.py", "version.json"):
+        with open(path, "r", encoding="utf-8") as handle:
+            assert "WatchGuard" not in handle.read(), path
+
+
+def test_ha_enables_root_key_login_for_sync():
+    with open("core/ha_manager.py", "r", encoding="utf-8") as handle:
+        source = handle.read()
+    assert "ensure_root_key_login" in source
+    assert "PermitRootLogin prohibit-password" in source
+    with open("install.sh", "r", encoding="utf-8") as handle:
+        install = handle.read()
+    assert "PermitRootLogin prohibit-password" in install
+    assert "PermitRootLogin no" not in install

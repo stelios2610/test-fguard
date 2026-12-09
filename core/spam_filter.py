@@ -1,4 +1,4 @@
-"""spamBlocker - Email spam detection (WatchGuard spamBlocker equivalent).
+"""spamBlocker - Email spam detection.
 Uses SpamAssassin on Linux if available, else improved heuristic engine."""
 import re
 import subprocess

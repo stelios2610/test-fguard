@@ -1,4 +1,4 @@
-"""Dashboard analytics for a WatchGuard-style overview.
+"""Dashboard analytics for the analyst overview.
 
 Uses traffic samples, firewall logs, and live IPS alerts. No external chart CDN.
 """
@@ -6,9 +6,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
 from db import database
-from core import ips, monitor, reputation
 from core.parity import top_talkers
-from core.traffic_security import summarize_blocks
 
 
 def _parse_ts(value):
@@ -127,8 +125,21 @@ def top_rules(logs, limit=8):
     return [{"name": name, "count": count} for name, count in ranked]
 
 
+def summarize_blocks(rows):
+    by_rule = {}
+    for row in rows or []:
+        rule = row.get("rule_name") or "unknown"
+        by_rule[rule] = by_rule.get(rule, 0) + 1
+    return {
+        "total": len(rows or []),
+        "by_rule": sorted(by_rule.items(), key=lambda item: item[1], reverse=True)[:15],
+    }
+
+
 def build_report(sample=True):
     """Full analyst payload for the dashboard page and API."""
+    from core import ips, monitor, reputation
+
     if sample:
         try:
             record_bandwidth_sample()

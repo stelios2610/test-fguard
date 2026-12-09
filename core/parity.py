@@ -25,6 +25,12 @@ POLICY_SETTINGS = (
     "rules_hits_enabled",
     "traffic_ips_scope_enabled",
     "traffic_ips_ifaces",
+    "traffic_ips_enabled",
+    "traffic_signatures_enabled",
+    "traffic_categories_enabled",
+    "traffic_av_enabled",
+    "traffic_av_decrypt_enabled",
+    "traffic_exempt_ports",
     "traffic_sig_mode_enabled",
     "traffic_sig_mode",
     "traffic_sig_autoupdate",
@@ -32,6 +38,10 @@ POLICY_SETTINGS = (
     "traffic_lists_autoupdate",
     "traffic_stats_enabled",
     "traffic_protoid_enabled",
+    "tls_inspect_enabled",
+    "tls_inspect_confirmed",
+    "mail_alerts_enabled",
+    "mail_alerts_auth",
     "ha_full_policy",
 )
 _DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -190,7 +200,20 @@ def parse_rule_hits(text):
 
 
 def rsync_excludes(full_policy):
-    names = ["*.pyc", "__pycache__", "build/iso-work", "build/*.iso", "license-private.pem"]
+    """Files that must stay local on each HA node.
+
+    Full policy mode sends rules/NAT/groups through ha-policy.json and keeps
+    firewall.db local so role, password, and license binding are not overwritten.
+    """
+    names = [
+        "*.pyc",
+        "__pycache__",
+        "build/iso-work",
+        "build/*.iso",
+        "license-private.pem",
+        "updates",
+        "data/blocklist.txt",
+    ]
     if full_policy:
         names.append("firewall.db")
     return names
