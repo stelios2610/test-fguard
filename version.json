@@ -1,8 +1,9 @@
 {
-  "version": "1.0.81",
+  "version": "1.0.82",
   "date": "2026-12-09",
   "product": "FGUARD",
   "changelog": [
+    "OTA check uses jsDelivr first so new versions appear even when GitHub raw CDN is stale.",
     "Fix OTA check URL: UPDATE-FGUARD raw path is case-sensitive, so the update list works again.",
     "HA notify is rewritten on OTA so BACKUP failover starts VLAN/VPN without re-Apply; activate forces every enabled tunnel and SSL VPN up.",
     "HA policy clone includes VLAN definitions and VPN tunnels/users/keys; firewall.db role and license stay local.",
