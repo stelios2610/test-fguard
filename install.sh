@@ -110,11 +110,13 @@ log "nginx configured (HTTPS :8080)"
 
 # ── 6. systemd service ────────────────────────────────────────────────────────
 info "[6/9] Installing systemd service..."
+# Single unit + Alias=aegisguard — never install two full units (double uvicorn).
+rm -f /etc/systemd/system/aegisguard.service
 cp /opt/fguard/build/server-configs/fguard.service \
    /etc/systemd/system/fguard.service
 systemctl daemon-reload
 systemctl enable fguard
-log "fguard.service enabled"
+log "fguard.service enabled (alias aegisguard.service)"
 
 # ── 7. fail2ban ───────────────────────────────────────────────────────────────
 info "[7/9] Configuring fail2ban..."

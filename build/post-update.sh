@@ -71,7 +71,8 @@ rename_chain AEGISGUARD_WEBFILTER FGUARD_WEBFILTER iptables
 rename_chain AEGISGUARD_INPUT6 FGUARD_INPUT6 ip6tables
 rename_chain AEGISGUARD_INPUT6 FGUARD_INPUT6 iptables
 
-# Point both unit names at the real install dir. Do not drop aegisguard.service.
+# One real unit only. A second full unit file (fguard + aegisguard) starts two
+# uvicorn processes on :8888 → 502/Internal Server Error. Alias keeps both names.
 FGUARD_UNIT=$(cat <<EOF
 [Unit]
 Description=FGUARD Network Security Suite
@@ -93,20 +94,37 @@ PrivateTmp=false
 
 [Install]
 WantedBy=multi-user.target
+Alias=aegisguard.service
 EOF
 )
-printf '%s\n' "$FGUARD_UNIT" > /etc/systemd/system/fguard.service
-printf '%s\n' "$FGUARD_UNIT" > /etc/systemd/system/aegisguard.service
-systemctl daemon-reload
-if systemctl is-enabled aegisguard >/dev/null 2>&1; then
-    systemctl enable aegisguard.service 2>/dev/null || true
-    systemctl disable --now fguard.service 2>/dev/null || true
-elif systemctl is-enabled fguard >/dev/null 2>&1; then
-    systemctl enable fguard.service 2>/dev/null || true
-    systemctl disable --now aegisguard.service 2>/dev/null || true
-else
-    systemctl enable aegisguard.service 2>/dev/null || systemctl enable fguard.service 2>/dev/null || true
+# Prefer whichever name is already running/enabled as the primary process owner.
+PRIMARY=fguard
+if systemctl is-active aegisguard >/dev/null 2>&1 && ! systemctl is-active fguard >/dev/null 2>&1; then
+    PRIMARY=aegisguard
+elif systemctl is-enabled aegisguard >/dev/null 2>&1 && ! systemctl is-enabled fguard >/dev/null 2>&1; then
+    PRIMARY=aegisguard
 fi
+systemctl stop fguard.service aegisguard.service 2>/dev/null || true
+# Drop duplicate full unit files / stale masks so Alias can own the second name.
+systemctl unmask fguard.service aegisguard.service 2>/dev/null || true
+rm -f /etc/systemd/system/fguard.service /etc/systemd/system/aegisguard.service
+rm -f /etc/systemd/system/multi-user.target.wants/fguard.service
+rm -f /etc/systemd/system/multi-user.target.wants/aegisguard.service
+if [ "$PRIMARY" = "aegisguard" ]; then
+    # Boxes that historically enable aegisguard keep that name as the real unit.
+    printf '%s\n' "$FGUARD_UNIT" | sed 's/^Alias=aegisguard.service$/Alias=fguard.service/' \
+        > /etc/systemd/system/aegisguard.service
+    systemctl daemon-reload
+    systemctl enable aegisguard.service 2>/dev/null || true
+else
+    printf '%s\n' "$FGUARD_UNIT" > /etc/systemd/system/fguard.service
+    systemctl daemon-reload
+    systemctl enable fguard.service 2>/dev/null || true
+fi
+# Exactly one uvicorn listener.
+pkill -f 'uvicorn web.api:app' 2>/dev/null || true
+sleep 1
+systemctl start "$PRIMARY.service" 2>/dev/null || systemctl start fguard.service 2>/dev/null || systemctl start aegisguard.service 2>/dev/null || true
 
 # ── Ensure LAN→WAN MASQUERADE exists ─────────────────────────────────────────
 # Added in v1.0.13: nft/iptables restore can drop LAN NAT after reboot.

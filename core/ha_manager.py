@@ -616,6 +616,18 @@ def activate_failover_services():
     except Exception as exc:
         _ha_log("WARN", "HA MASTER tunnel restore failed: %s" % exc)
 
+    def _still_master():
+        """Abort long promote work if we already lost the LAN VIP (demoted)."""
+        try:
+            cfg = database.get_ha_config() or {}
+            lan_vip = (cfg.get("virtual_ip") or "").strip().split("/")[0]
+            if not lan_vip:
+                return True
+            ok, out, _ = run(["ip", "-4", "addr", "show"], timeout=5)
+            return bool(ok and ("inet %s/" % lan_vip) in (out or ""))
+        except Exception:
+            return True
+
     def _bring_tunnels():
         for tunnel in database.get_bov_tunnels():
             if not tunnel.get("enabled", 1):
@@ -635,9 +647,15 @@ def activate_failover_services():
 
     _bring_tunnels()
     # Peer may still hold a stale SA to the dead MASTER — wait for DPD, retry hard.
-    # dpd_timeout on both ends is ~45s; cover that window plus a little slack.
+    # Stop immediately if VRRP already demoted us so we don't lock SQLite for minutes.
     for delay in (3, 5, 8, 12, 15, 20, 25):
+        if not _still_master():
+            _ha_log("INFO", "HA: abort promote retries — LAN VIP no longer held")
+            return
         time.sleep(delay)
+        if not _still_master():
+            _ha_log("INFO", "HA: abort promote retries — LAN VIP no longer held")
+            return
         try:
             ensure_wan_vip_on_active()
         except Exception:
@@ -766,6 +784,13 @@ def demote_failover_services(force=False):
             run([
                 "ip", "addr", "del", "%s/%s" % (wan_vip, wan_mask), "dev", wan_iface,
             ], timeout=10)
+    except Exception:
+        pass
+
+    # Kill in-flight promote from a previous MASTER notify — it holds SQLite for
+    # minutes (S2S retries) and causes web "database is locked" / DB corruption.
+    try:
+        run(["pkill", "-f", "activate_failover_services"], timeout=5)
     except Exception:
         pass
 

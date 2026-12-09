@@ -1,12 +1,12 @@
 {
   "changelog": [
-    "HA STOP: force demote SSL/S2S when keepalived stops so the peer drops the old SA.",
-    "HA promote: longer S2S retry window for peer DPD after hard master loss.",
-    "SSL on promote: verify OpenVPN is actually active; MSS clamp kept for slow SSL internet.",
-    "IPsec: explicit dpd_timeout so stale SAs clear faster on failover."
+    "Fix dual systemd units (fguard+aegisguard) that started two web processes and caused 502/Internal Server Error.",
+    "OTA/install: single service unit with Alias \u2014 never two ExecStart on :8888.",
+    "HA demote kills stuck promote so SQLite is not locked/corrupted after failover.",
+    "SQLite busy_timeout + WAL for safer concurrent web/HA access."
   ],
   "date": "2026-12-09",
-  "sha256": "52c39bd93418c9f029c848095f8ff2511020fd462fa25a6cee30fa2b440510e8",
-  "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.98.zip",
-  "version": "1.0.98"
+  "sha256": "a5e306d77aa52f76fc81410892bcd54e222336720e9ba25972425d8e3a5938e5",
+  "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.99.zip",
+  "version": "1.0.99"
 }
