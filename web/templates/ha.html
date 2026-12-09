@@ -117,7 +117,7 @@
     <div class="form-group">
       <label class="form-label">Peer SSH host key <span class="text-muted">(optional)</span></label>
       <textarea class="form-control font-mono" id="ha-hostkey" rows="3" placeholder="MASTER only — leave empty on Save">{{ ha.peer_hostkey or '' }}</textarea>
-      <div class="text-muted" style="font-size:11px">MASTER only. Leave empty on MASTER Save — it reads the backup host key and installs SSH login with the Auth Password. On BACKUP leave this empty; the backup never sets up SSH trust.</div>
+      <div class="text-muted" style="font-size:11px">MASTER only. Save always stores the HA settings first, then the master creates its SSH key and installs trust on the backup. BACKUP never sets up SSH trust.</div>
     </div>
     <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:12px">
       <input type="checkbox" id="ha-preempt" {% if ha.preempt %}checked{% endif %}>

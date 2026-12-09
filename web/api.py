@@ -2912,43 +2912,62 @@ async def api_save_ha(request: Request):
     key = (data.get("peer_hostkey") or "").strip()
     role = (data.get("role") or "").strip().upper()
     auth_pass = (data.get("auth_pass") or "").strip()
-    discovered = False
     trust_msg = ""
+    trust_warn = ""
     if role == "BACKUP":
-        # Backup never initiates SSH trust or host-key discovery. It only
-        # accepts the master's public key via /api/ha/trust when the master Saves.
+        # Backup never initiates SSH trust. It only accepts the master's
+        # public key via /api/ha/trust when the MASTER saves/applies.
         data["sync_enabled"] = 0
         data["peer_hostkey"] = ""
-        if not data.get("priority") or int(data.get("priority") or 0) >= 100:
-            data["priority"] = 90
-    elif peer:
         try:
-            if role == "MASTER":
-                data["peer_hostkey"], trust_msg = ha_manager.ensure_peer_ssh_access(
-                    peer, auth_pass, key
-                )
-                discovered = True
-            else:
-                if key:
-                    data["peer_hostkey"] = " ".join(ha_manager.parse_host_key(key))
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
+            if int(data.get("priority") or 0) >= 100:
+                data["priority"] = 90
+        except (TypeError, ValueError):
+            data["priority"] = 90
     elif key:
         try:
             data["peer_hostkey"] = " ".join(ha_manager.parse_host_key(key))
         except ValueError as exc:
             raise HTTPException(400, str(exc))
+
+    # Always persist first. SSH trust is set up after Save on MASTER only.
     database.save_ha_config(**data)
     if role == "BACKUP":
         ha_manager.stop_sync()
+        return {
+            "status": "ok",
+            "message": "HA configuration saved on BACKUP. SSH trust is set only from the MASTER.",
+            "peer_hostkey": "",
+        }
+
+    if role == "MASTER" and peer:
+        try:
+            # Local key first, then reach the backup. Failures must not undo Save.
+            ha_manager.ensure_local_ssh_identity()
+            ha_manager.ensure_root_key_login()
+            host_key, trust_msg = ha_manager.ensure_peer_ssh_access(peer, auth_pass, key)
+            if host_key and host_key != (data.get("peer_hostkey") or "").strip():
+                database.save_ha_config(peer_hostkey=host_key)
+                data["peer_hostkey"] = host_key
+        except ValueError as exc:
+            trust_warn = str(exc)
+        except Exception as exc:
+            trust_warn = str(exc)
+
     message = "HA configuration saved"
-    if role == "BACKUP":
-        message = "HA configuration saved on BACKUP. SSH trust is set only from the MASTER."
-    elif role == "MASTER" and peer and trust_msg:
+    if trust_msg:
         message = "HA configuration saved. %s" % trust_msg
-    elif discovered and peer:
-        message = "HA configuration saved. Peer SSH host key was read from %s" % peer
-    return {"status": "ok", "message": message, "peer_hostkey": data.get("peer_hostkey", "")}
+    elif trust_warn:
+        message = (
+            "HA configuration saved. SSH trust will retry on Apply/Sync (%s)"
+            % trust_warn[:160]
+        )
+    return {
+        "status": "ok",
+        "message": message,
+        "peer_hostkey": data.get("peer_hostkey", ""),
+        "trust_warning": trust_warn,
+    }
 
 
 @app.post("/api/ha/trust")
