@@ -1,9 +1,9 @@
 {
-  "version": "1.0.91",
+  "version": "1.0.89",
   "date": "2026-12-09",
   "product": "FGUARD",
   "changelog": [
-    "Complete update: HA WAN VIP + SSL VIP fix + DNAT/mail on failover. Standalone firewall unchanged — cluster features only when HA is enabled.",
+    "Complete update: HA WAN VIP + SSL VIP + DNAT/mail on failover. Standalone firewall unchanged — cluster features only when HA is enabled.",
     "BACKUP keeps WAN VIP; HA sync shares LAN/WAN VIP and auth without changing role.",
     "SSL VPN over WAN VIP uses multihome only with HA WAN VIP (ISP NAT was dropping SSL replies; mail DNAT already worked).",
     "MASTER promote re-applies firewall + DNAT so mail and other forwards keep working after failover.",
