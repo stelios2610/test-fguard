@@ -18,7 +18,12 @@ LOCAL_VERSION_FILE = os.path.join(BASE_DIR, "version.json")
 UPDATES_DIR = os.path.join(BASE_DIR, "updates")
 PENDING_DIR = os.path.join(UPDATES_DIR, "pending")
 
-UPDATE_REPO_RAW = "https://raw.githubusercontent.com/stelios2610/UPDATE-FGUARD/main"
+# Prefer Updates-FGUARD; fall back to AegisGuard when that mirror is unreachable.
+UPDATE_REPO_CANDIDATES = (
+    "https://raw.githubusercontent.com/stelios2610/Updates-FGUARD/main",
+    "https://raw.githubusercontent.com/stelios2610/AegisGuard/main",
+)
+UPDATE_REPO_RAW = UPDATE_REPO_CANDIDATES[0]
 VERSION_URL = f"{UPDATE_REPO_RAW}/version.json"
 VERSION_SIG_URL = VERSION_URL + ".sig"
 MANIFEST_NAME = "update.manifest.json"
@@ -69,8 +74,10 @@ def _version_tuple(v):
 
 
 def _fetch(url):
-    if url.startswith(UPDATE_REPO_RAW + "/version.json"):
-        url = "%s%scb=%d" % (url, "&" if "?" in url else "?", int(datetime.now().timestamp()))
+    for base in UPDATE_REPO_CANDIDATES:
+        if url.startswith(base + "/version.json"):
+            url = "%s%scb=%d" % (url, "&" if "?" in url else "?", int(datetime.now().timestamp()))
+            break
     request = urllib.request.Request(url, headers={"Cache-Control": "no-cache", "Pragma": "no-cache"})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
@@ -81,15 +88,23 @@ def _fetch(url):
 
 def fetch_trusted_manifest():
     """Download version.json and version.json.sig. Refuse an unsigned manifest."""
-    document = _fetch(VERSION_URL)
-    try:
-        signature_bytes = _fetch(VERSION_SIG_URL)
-    except RuntimeError as exc:
-        raise RuntimeError(
-            "Refusing unsigned update. Publish version.json.sig next to version.json."
-        ) from exc
-    signature = parse_signature(signature_bytes)
-    return manifest_trusted(document, signature), document, signature
+    errors = []
+    for base in UPDATE_REPO_CANDIDATES:
+        version_url = base + "/version.json"
+        signature_url = version_url + ".sig"
+        try:
+            document = _fetch(version_url)
+            try:
+                signature_bytes = _fetch(signature_url)
+            except RuntimeError as exc:
+                raise RuntimeError(
+                    "Refusing unsigned update. Publish version.json.sig next to version.json."
+                ) from exc
+            signature = parse_signature(signature_bytes)
+            return manifest_trusted(document, signature), document, signature
+        except Exception as exc:
+            errors.append("%s: %s" % (base.rsplit("/", 2)[-2], exc))
+    raise RuntimeError("update check failed (%s)" % "; ".join(errors))
 
 
 def check_for_update():
