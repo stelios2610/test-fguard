@@ -330,7 +330,9 @@ def activate_failover_services():
     from core import bov_manager, network_manager, ssl_vpn
 
     try:
-        network_manager.apply_vlans()
+        # persist=False: never netplan-apply on failover — that stripped the
+        # node LAN IP and left only the VIP (e.g. 10.16.0.254) on the NIC.
+        network_manager.apply_vlans(persist=False)
     except Exception as exc:
         database.add_log("WARN", details="HA MASTER VLAN apply failed: %s" % exc)
 
