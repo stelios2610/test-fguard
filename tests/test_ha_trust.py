@@ -223,6 +223,24 @@ def test_wan_vip_writes_second_vrrp_instance(tmp_path, monkeypatch):
     assert text.count('notify "') == 1
 
 
+def test_ssl_vpn_config_gets_multihome_with_wan_vip(fresh_db, tmp_path, monkeypatch):
+    from core import ssl_vpn
+
+    monkeypatch.setattr(ssl_vpn, "SERVER_CONF", str(tmp_path / "server.conf"))
+    monkeypatch.setattr(ssl_vpn, "SYSTEMD_CONF", str(tmp_path / "systemd.conf"))
+    monkeypatch.setattr(ssl_vpn, "IS_LINUX", False)
+    fresh_db.save_ssl_vpn_config(
+        enabled=1, port=1194, protocol="udp", status="Running",
+        ca_cert="CA", server_cert="CRT", server_key="KEY", dh_params="DH", ta_key="TA",
+    )
+    fresh_db.save_ha_config(wan_virtual_ip="192.168.1.254", wan_interface="eth0")
+    ok, _ = ssl_vpn.write_server_config()
+    assert ok is True
+    text = (tmp_path / "server.conf").read_text()
+    assert "multihome" in text
+    assert "port 1194" in text
+
+
 def test_backup_wan_vip_persists_in_ha_config(fresh_db):
     fresh_db.save_ha_config(
         role="BACKUP",
@@ -313,6 +331,12 @@ def test_failover_activates_vlan_and_vpn_on_master_only():
     assert "release_vlan_addresses" in source
     assert "run_ha_hook" in source
     assert "network_manager.ensure_nat_rules" in source
+    assert "refresh_for_wan_vip" in source
+    with open("core/ssl_vpn.py", "r", encoding="utf-8") as handle:
+        ssl = handle.read()
+    assert "multihome" in ssl
+    assert "ensure_wan_input_allow" in ssl
+    assert "refresh_for_wan_vip" in ssl
     with open("web/api.py", "r", encoding="utf-8") as handle:
         api = handle.read()
     assert "is_active_node" in api

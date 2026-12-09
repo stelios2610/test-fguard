@@ -301,6 +301,20 @@ def apply_ha():
         database.add_log("INFO", details="HA keepalived started/reloaded")
         cfg = database.get_ha_config()
         _start_session_sync(cfg)
+        # SSL VPN replies must use the WAN VIP (multihome) once keepalived holds it.
+        if (cfg.get("role") or "") == "MASTER" or (cfg.get("wan_virtual_ip") or "").strip():
+            try:
+                from core import ssl_vpn
+                time.sleep(1.5)
+                ssl_vpn.refresh_for_wan_vip()
+            except Exception as exc:
+                database.add_log("WARN", details="HA SSL VPN VIP refresh: %s" % exc)
+            try:
+                from core import rules_engine, network_manager
+                rules_engine.sync_all_rules()
+                network_manager.ensure_nat_rules()
+            except Exception:
+                pass
         if (cfg.get("role") or "") == "MASTER":
             start_sync()
             peer = (cfg.get("sync_peer") or cfg.get("peer_ip") or "").strip()
@@ -422,8 +436,9 @@ def activate_failover_services():
         if wants and (cfg.get("ca_cert") or cfg.get("server_cert")):
             _materialize_ssl_vpn_pki(cfg)
             ssl_vpn.write_auth_script()
-            ssl_vpn.write_server_config()
-            ok, msg = ssl_vpn.start_server()
+            ok, msg = ssl_vpn.refresh_for_wan_vip()
+            if not ok:
+                ok, msg = ssl_vpn.start_server()
             if not ok:
                 database.add_log("WARN", details="HA MASTER SSL VPN start failed: %s" % msg)
     except Exception as exc:
