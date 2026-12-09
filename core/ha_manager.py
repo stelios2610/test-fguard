@@ -604,6 +604,12 @@ def install_authorized_pubkey(pubkey):
         os.chmod(AUTHORIZED_KEYS, 0o600)
     except OSError:
         pass
+    # Ownership must be root for sshd to accept the file.
+    try:
+        os.chown(SSH_DIR, 0, 0)
+        os.chown(AUTHORIZED_KEYS, 0, 0)
+    except OSError:
+        pass
     ensure_root_key_login()
     return True, "SSH trust installed"
 
@@ -616,7 +622,15 @@ def accept_peer_trust(auth_pass, pubkey):
         raise ValueError(
             "HA auth password does not match this node. Save the same Auth Password on both nodes first."
         )
+    # Open root key login BEFORE writing authorized_keys / restarting sshd.
+    ensure_root_key_login()
     _, message = install_authorized_pubkey(pubkey)
+    # install_authorized_pubkey also calls ensure_root_key_login; wait until sshd listens again.
+    for _ in range(10):
+        ok, _, _ = run(["bash", "-lc", "ss -lnt | grep -q ':22 '"], timeout=5)
+        if ok:
+            break
+        time.sleep(0.5)
     return message
 
 
@@ -692,13 +706,13 @@ def push_peer_trust(peer_ip, auth_pass, pubkey=None, timeout=12):
     )
 
 
-def peer_ssh_ready(peer_ip, timeout=8):
-    """True when BatchMode SSH to the peer already works."""
+def peer_ssh_probe(peer_ip, timeout=8):
+    """Return (ok, detail) for BatchMode SSH to the peer."""
     peer = (peer_ip or "").strip()
     try:
         ipaddress.ip_address(peer)
     except ValueError:
-        return False
+        return False, "HA peer must be an IP address"
     command = [
         "ssh",
         "-o", "StrictHostKeyChecking=yes",
@@ -711,8 +725,27 @@ def peer_ssh_ready(peer_ip, timeout=8):
         "root@%s" % peer,
         "true",
     ]
-    ok, _, _ = run(command, timeout=timeout)
-    return bool(ok)
+    ok, out, err = run(command, timeout=timeout)
+    detail = (err or out or "").strip()
+    return bool(ok), detail
+
+
+def peer_ssh_ready(peer_ip, timeout=8):
+    """True when BatchMode SSH to the peer already works."""
+    ok, _ = peer_ssh_probe(peer_ip, timeout=timeout)
+    return ok
+
+
+def wait_peer_ssh_ready(peer_ip, attempts=8, delay_sec=1.5):
+    """Retry SSH after the peer reloads sshd while accepting trust."""
+    last = ""
+    for _ in range(max(1, int(attempts))):
+        ok, detail = peer_ssh_probe(peer_ip)
+        if ok:
+            return True, ""
+        last = detail
+        time.sleep(delay_sec)
+    return False, last
 
 
 def ensure_peer_ssh_access(peer_ip, auth_pass="", host_key=""):
@@ -725,14 +758,19 @@ def ensure_peer_ssh_access(peer_ip, auth_pass="", host_key=""):
     write_known_hosts(peer, key)
     ensure_local_ssh_identity()
     ensure_root_key_login()
-    if peer_ssh_ready(peer):
+    ok, _ = wait_peer_ssh_ready(peer, attempts=2, delay_sec=0.5)
+    if ok:
         return key, "SSH trust already works"
     _, message = push_peer_trust(peer, auth_pass)
-    if not peer_ssh_ready(peer):
+    # Backup rewrites sshd and restarts ssh while answering /api/ha/trust.
+    ok, detail = wait_peer_ssh_ready(peer, attempts=10, delay_sec=1.5)
+    if not ok:
+        hint = detail[:180] if detail else "no SSH error detail"
         raise ValueError(
-            "Peer accepted the SSH key but login still failed. "
-            "On %s allow root key login: PermitRootLogin prohibit-password, then Save again."
-            % peer
+            "Peer accepted the SSH key but login still failed on %s (%s). "
+            "Update the BACKUP to 1.0.78+, confirm sshd -T | grep permitrootlogin "
+            "is prohibit-password, then Save again."
+            % (peer, hint)
         )
     return key, message
 
