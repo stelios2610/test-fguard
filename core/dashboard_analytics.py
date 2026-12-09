@@ -1,4 +1,4 @@
-"""Dashboard analytics for a WatchGuard-style overview.
+"""Dashboard analytics for the analyst overview.
 
 Uses traffic samples, firewall logs, and live IPS alerts. No external chart CDN.
 """

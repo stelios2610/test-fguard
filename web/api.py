@@ -1790,7 +1790,7 @@ async def api_ha_full_policy(request: Request):
     enabled = bool(data.get("enabled"))
     database.set_setting("ha_full_policy", "1" if enabled else "0")
     if enabled:
-        return {"status": "ok", "message": "WatchGuard-style full policy clone on"}
+        return {"status": "ok", "message": "Full policy clone on"}
     return {"status": "ok", "message": "Full policy sync off"}
 
 
@@ -2910,11 +2910,20 @@ async def api_save_ha(request: Request):
     data = await request.json()
     peer = (data.get("peer_ip") or data.get("sync_peer") or "").strip()
     key = (data.get("peer_hostkey") or "").strip()
+    role = (data.get("role") or "").strip().upper()
+    auth_pass = (data.get("auth_pass") or "").strip()
     discovered = False
+    trust_msg = ""
     if peer:
         try:
-            data["peer_hostkey"] = ha_manager.ensure_peer_host_key(peer, key)
-            discovered = not bool(key)
+            if role == "MASTER":
+                data["peer_hostkey"], trust_msg = ha_manager.ensure_peer_ssh_access(
+                    peer, auth_pass, key
+                )
+                discovered = True
+            else:
+                data["peer_hostkey"] = ha_manager.ensure_peer_host_key(peer, key)
+                discovered = not bool(key)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
     elif key:
@@ -2924,9 +2933,26 @@ async def api_save_ha(request: Request):
             raise HTTPException(400, str(exc))
     database.save_ha_config(**data)
     message = "HA configuration saved"
-    if discovered:
+    if role == "MASTER" and peer and trust_msg:
+        message = "HA configuration saved. %s" % trust_msg
+    elif discovered and peer:
         message = "HA configuration saved. Peer SSH host key was read from %s" % peer
     return {"status": "ok", "message": message, "peer_hostkey": data.get("peer_hostkey", "")}
+
+
+@app.post("/api/ha/trust")
+async def api_ha_trust(request: Request):
+    """Backup accepts the master's SSH public key when the shared Auth Password matches."""
+    data = await request.json()
+    try:
+        message = ha_manager.accept_peer_trust(
+            data.get("auth_pass") or "",
+            data.get("pubkey") or "",
+        )
+    except ValueError as exc:
+        raise HTTPException(401, str(exc))
+    database.add_log("INFO", details="HA SSH trust accepted from peer")
+    return {"status": "ok", "message": message}
 
 @app.post("/api/ha/apply")
 async def api_apply_ha():

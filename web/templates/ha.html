@@ -36,7 +36,7 @@
         </div>
       </div>
     </div>
-    <p class="text-muted">WatchGuard-style clone: the backup keeps its own role, password, and license, and receives the master’s rules, NAT, groups, and traffic policy. Apply/Start on MASTER turns full policy sync on, starts session sync when conntrackd is available, and pushes once to the peer. Clients should use the Virtual IP only.</p>
+    <p class="text-muted">Policy clone: the backup keeps its own role, password, and license, and receives the master’s rules, NAT, groups, and traffic policy. On MASTER Save, SSH trust is set up automatically with the shared Auth Password. Apply/Start turns full policy sync on, starts session sync when conntrackd is available, and pushes once to the peer. Clients should use the Virtual IP only.</p>
     <div style="display:flex;gap:16px;flex-wrap:wrap;margin:10px 0 12px">
       <div>
         <div class="text-muted" style="font-size:11px">POLICY CLONE</div>
@@ -116,8 +116,8 @@
     </div>
     <div class="form-group">
       <label class="form-label">Peer SSH host key <span class="text-muted">(optional)</span></label>
-      <textarea class="form-control font-mono" id="ha-hostkey" rows="3" placeholder="Leave empty — Save reads it from the Peer IP">{{ ha.peer_hostkey or '' }}</textarea>
-      <div class="text-muted" style="font-size:11px">Leave empty on Save. The master contacts the backup Peer IP and stores the ssh-ed25519 host key itself.</div>
+      <textarea class="form-control font-mono" id="ha-hostkey" rows="3" placeholder="Leave empty — Save sets host key and SSH login automatically">{{ ha.peer_hostkey or '' }}</textarea>
+      <div class="text-muted" style="font-size:11px">Leave empty on MASTER Save. The master reads the backup host key and installs SSH login using the shared Auth Password. No ssh-copy-id.</div>
     </div>
     <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:12px">
       <input type="checkbox" id="ha-preempt" {% if ha.preempt %}checked{% endif %}>
@@ -133,7 +133,7 @@
 <!-- ── Config Sync Card ── -->
 <div class="card">
   <div class="card-header">
-    <div><div class="card-title">WatchGuard-style Clone</div>
+    <div><div class="card-title">Policy Clone</div>
       <div class="card-sub">MASTER pushes policy so BACKUP matches and can take over</div></div>
   </div>
   <div class="grid grid-3">

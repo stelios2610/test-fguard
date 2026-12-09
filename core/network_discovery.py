@@ -1,4 +1,4 @@
-"""Network Discovery - Nmap integration (WatchGuard Network Discovery equivalent)."""
+"""Network Discovery - Nmap integration."""
 import subprocess
 import threading
 import json

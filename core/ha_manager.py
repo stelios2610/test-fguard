@@ -5,13 +5,18 @@ Architecture:
   - keepalived manages VRRP: Virtual IP floats to active MASTER
   - On failover, BACKUP becomes MASTER and takes the Virtual IP
   - Config sync: MASTER periodically rsyncs its config/DB to BACKUP
+  - On MASTER Save, SSH host key and login trust are established automatically
 """
 import os
 import base64
+import hmac
 import ipaddress
-import subprocess
+import json
+import ssl
 import threading
 import time
+import urllib.error
+import urllib.request
 from datetime import datetime
 from db import database
 from core.platform import IS_LINUX, run
@@ -21,6 +26,10 @@ KEEPALIVED_D    = "/etc/keepalived/keepalived.d"
 NOTIFY_SCRIPT   = "/etc/keepalived/fguard-notify.sh"
 CHECK_SCRIPT    = "/etc/keepalived/fguard-ha-check.sh"
 KNOWN_HOSTS     = "/etc/fguard/ha_known_hosts"
+SSH_DIR         = "/root/.ssh"
+SSH_KEY_PATH    = os.path.join(SSH_DIR, "id_ed25519")
+SSH_PUB_PATH    = SSH_KEY_PATH + ".pub"
+AUTHORIZED_KEYS = os.path.join(SSH_DIR, "authorized_keys")
 HOST_KEY_TYPES = {
     "ssh-ed25519",
     "ssh-rsa",
@@ -29,6 +38,7 @@ HOST_KEY_TYPES = {
     "ecdsa-sha2-nistp521",
 }
 DEFAULT_VRRP_PASSWORD = "AegisHA"
+HA_TRUST_MARKER = "fguard-ha-master"
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -207,7 +217,7 @@ def apply_ha():
         return False, "HA requires Linux"
 
     cfg = database.get_ha_config()
-    # WatchGuard-style: MASTER keeps the backup looking like itself.
+    # MASTER keeps the backup looking like itself (policy clone).
     if (cfg.get("role") or "") == "MASTER":
         database.set_setting("ha_full_policy", "1")
         if not cfg.get("sync_enabled"):
@@ -242,6 +252,12 @@ def apply_ha():
         if (cfg.get("role") or "") == "MASTER":
             start_sync()
             peer = (cfg.get("sync_peer") or cfg.get("peer_ip") or "").strip()
+            auth_pass = (cfg.get("auth_pass") or "").strip()
+            if peer:
+                try:
+                    ensure_peer_ssh_access(peer, auth_pass)
+                except Exception:
+                    pass
             if peer and (cfg.get("peer_hostkey") or "").strip():
                 try:
                     _do_sync(peer)
@@ -432,6 +448,207 @@ def ensure_peer_host_key(peer_ip, host_key=""):
     return fetch_peer_host_key(peer_ip)
 
 
+def parse_ssh_pubkey(text):
+    """Accept one OpenSSH public key line (optionally with a trailing comment)."""
+    parts = (text or "").strip().split()
+    if len(parts) < 2 or parts[0] not in HOST_KEY_TYPES:
+        raise ValueError("SSH public key must look like: ssh-ed25519 AAAA...")
+    keytype, blob = parts[0], parts[1]
+    try:
+        raw = base64.b64decode(blob, validate=True)
+    except Exception as exc:
+        raise ValueError("SSH public key is not valid base64") from exc
+    if len(raw) < 16:
+        raise ValueError("SSH public key is too short")
+    comment = " ".join(parts[2:]).strip() or HA_TRUST_MARKER
+    return "%s %s %s" % (keytype, blob, comment)
+
+
+def auth_pass_matches(presented, expected):
+    presented = (presented or "").strip()
+    expected = (expected or "").strip()
+    if not presented or not expected:
+        return False
+    if expected == DEFAULT_VRRP_PASSWORD:
+        return False
+    return hmac.compare_digest(presented, expected)
+
+
+def ensure_local_ssh_identity():
+    """Create /root/.ssh/id_ed25519 when missing and return the public key line."""
+    if not IS_LINUX:
+        raise ValueError("SSH identity setup requires Linux")
+    os.makedirs(SSH_DIR, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(SSH_DIR, 0o700)
+    except OSError:
+        pass
+    if not os.path.isfile(SSH_KEY_PATH) or not os.path.isfile(SSH_PUB_PATH):
+        ok, _, err = run(
+            [
+                "ssh-keygen", "-t", "ed25519", "-N", "",
+                "-f", SSH_KEY_PATH, "-C", HA_TRUST_MARKER, "-q",
+            ],
+            timeout=30,
+        )
+        if not ok:
+            raise ValueError("Could not create the HA SSH key (%s)" % ((err or "ssh-keygen failed")[:160]))
+    with open(SSH_PUB_PATH, "r", encoding="utf-8") as handle:
+        return parse_ssh_pubkey(handle.read())
+
+
+def install_authorized_pubkey(pubkey):
+    """Append a peer public key to root authorized_keys when it is new."""
+    line = parse_ssh_pubkey(pubkey)
+    blob = line.split()[1]
+    os.makedirs(SSH_DIR, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(SSH_DIR, 0o700)
+    except OSError:
+        pass
+    existing = ""
+    if os.path.isfile(AUTHORIZED_KEYS):
+        with open(AUTHORIZED_KEYS, "r", encoding="utf-8") as handle:
+            existing = handle.read()
+    for raw in existing.splitlines():
+        parts = raw.strip().split()
+        if len(parts) >= 2 and parts[1] == blob:
+            return False, "SSH trust already installed"
+    with open(AUTHORIZED_KEYS, "a", encoding="utf-8") as handle:
+        if existing and not existing.endswith("\n"):
+            handle.write("\n")
+        handle.write(line + "\n")
+    try:
+        os.chmod(AUTHORIZED_KEYS, 0o600)
+    except OSError:
+        pass
+    return True, "SSH trust installed"
+
+
+def accept_peer_trust(auth_pass, pubkey):
+    """Backup side: install the master's public key when the VRRP password matches."""
+    cfg = database.get_ha_config() or {}
+    expected = (cfg.get("auth_pass") or "").strip()
+    if not auth_pass_matches(auth_pass, expected):
+        raise ValueError(
+            "HA auth password does not match this node. Save the same Auth Password on both nodes first."
+        )
+    _, message = install_authorized_pubkey(pubkey)
+    return message
+
+
+def _peer_web_port():
+    try:
+        return int(database.get_setting("web_ui_port", "8080") or "8080")
+    except (TypeError, ValueError):
+        return 8080
+
+
+def _ssl_no_verify():
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+def push_peer_trust(peer_ip, auth_pass, pubkey=None, timeout=12):
+    """Ask the peer web UI to install this node's SSH public key."""
+    peer = (peer_ip or "").strip()
+    try:
+        ipaddress.ip_address(peer)
+    except ValueError as exc:
+        raise ValueError("HA peer must be an IP address") from exc
+    password = (auth_pass or "").strip()
+    if not password or password == DEFAULT_VRRP_PASSWORD:
+        raise ValueError("Set a shared Auth Password on both nodes before SSH trust can be automatic")
+    key = parse_ssh_pubkey(pubkey or ensure_local_ssh_identity())
+    port = _peer_web_port()
+    payload = json.dumps({"auth_pass": password, "pubkey": key}).encode("utf-8")
+    errors = []
+    for scheme in ("https", "http"):
+        url = "%s://%s:%s/api/ha/trust" % (scheme, peer, port)
+        request = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "FGUARD-HA",
+            },
+            method="POST",
+        )
+        try:
+            kwargs = {"timeout": timeout}
+            if scheme == "https":
+                kwargs["context"] = _ssl_no_verify()
+            with urllib.request.urlopen(request, **kwargs) as response:
+                body = response.read().decode("utf-8", errors="replace")
+            try:
+                data = json.loads(body) if body else {}
+            except json.JSONDecodeError:
+                data = {}
+            return True, (data.get("message") or "SSH trust installed on peer")
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                detail = str(exc)
+            try:
+                parsed = json.loads(detail)
+                detail = parsed.get("detail") or parsed.get("message") or detail
+            except Exception:
+                pass
+            errors.append("%s (%s)" % (scheme, (detail or str(exc))[:160]))
+            if exc.code in (400, 401, 403):
+                break
+        except Exception as exc:
+            errors.append("%s (%s)" % (scheme, str(exc)[:160]))
+    raise ValueError(
+        "Could not install SSH trust on %s. Update both nodes first and use the same Auth Password. %s"
+        % (peer, "; ".join(errors)[:200])
+    )
+
+
+def peer_ssh_ready(peer_ip, timeout=8):
+    """True when BatchMode SSH to the peer already works."""
+    peer = (peer_ip or "").strip()
+    try:
+        ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    command = [
+        "ssh",
+        "-o", "StrictHostKeyChecking=yes",
+        "-o", "UserKnownHostsFile=%s" % KNOWN_HOSTS,
+        "-o", "CheckHostIP=yes",
+        "-o", "ConnectTimeout=5",
+        "-o", "BatchMode=yes",
+        "-o", "IdentityFile=%s" % SSH_KEY_PATH,
+        "-o", "IdentitiesOnly=yes",
+        "root@%s" % peer,
+        "true",
+    ]
+    ok, _, _ = run(command, timeout=timeout)
+    return bool(ok)
+
+
+def ensure_peer_ssh_access(peer_ip, auth_pass="", host_key=""):
+    """Discover the peer host key and install SSH login trust from MASTER."""
+    peer = (peer_ip or "").strip()
+    key = ensure_peer_host_key(peer, host_key)
+    write_known_hosts(peer, key)
+    ensure_local_ssh_identity()
+    if peer_ssh_ready(peer):
+        return key, "SSH trust already works"
+    _, message = push_peer_trust(peer, auth_pass)
+    if not peer_ssh_ready(peer):
+        raise ValueError(
+            "Peer accepted the SSH key but login still failed. Check that root SSH is allowed on %s."
+            % peer
+        )
+    return key, message
+
+
 def known_hosts_line(host, host_key):
     peer = (host or "").strip()
     try:
@@ -447,8 +664,9 @@ def rsync_rsh(known_hosts=KNOWN_HOSTS):
     return (
         "ssh -o StrictHostKeyChecking=yes "
         "-o UserKnownHostsFile=%s "
-        "-o CheckHostIP=yes -o ConnectTimeout=5 -o BatchMode=yes"
-        % known_hosts
+        "-o CheckHostIP=yes -o ConnectTimeout=5 -o BatchMode=yes "
+        "-o IdentityFile=%s -o IdentitiesOnly=yes"
+        % (known_hosts, SSH_KEY_PATH)
     )
 
 
@@ -479,12 +697,13 @@ def _do_sync(peer_ip):
         return False, "HA peer must be an IP address"
     cfg = database.get_ha_config()
     host_key = (cfg.get("peer_hostkey") or "").strip()
+    auth_pass = (cfg.get("auth_pass") or "").strip()
     try:
-        host_key = ensure_peer_host_key(peer_ip, host_key)
+        host_key, _ = ensure_peer_ssh_access(peer_ip, auth_pass, host_key)
         if host_key != (cfg.get("peer_hostkey") or "").strip():
             database.save_ha_config(peer_hostkey=host_key)
-        write_known_hosts(peer_ip, host_key)
     except ValueError as exc:
+        _record_sync(False, str(exc))
         return False, str(exc)
     base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     from core.parity import export_policy, full_policy_enabled, rsync_excludes
@@ -504,7 +723,7 @@ def _do_sync(peer_ip):
         reload_ok, _, reload_err = run(ssh_reload_command(peer_ip), timeout=30)
         message = "Synced policy to %s" % peer_ip
         if full_policy:
-            message = "Synced WatchGuard-style policy to %s" % peer_ip
+            message = "Synced full policy clone to %s" % peer_ip
         if not reload_ok and reload_err:
             message += " (peer reload: %s)" % reload_err.strip()[:120]
         _record_sync(True, message)
@@ -542,6 +761,8 @@ def ssh_reload_command(peer_ip):
         "-o", "CheckHostIP=yes",
         "-o", "ConnectTimeout=5",
         "-o", "BatchMode=yes",
+        "-o", "IdentityFile=%s" % SSH_KEY_PATH,
+        "-o", "IdentitiesOnly=yes",
         "root@%s" % peer_ip.strip(),
         remote,
     ]
