@@ -301,8 +301,9 @@ def apply_ha():
         database.add_log("INFO", details="HA keepalived started/reloaded")
         cfg = database.get_ha_config()
         _start_session_sync(cfg)
-        # SSL VPN replies must use the WAN VIP (multihome) once keepalived holds it.
-        if (cfg.get("role") or "") == "MASTER" or (cfg.get("wan_virtual_ip") or "").strip():
+        # Cluster-only: SSL replies must use the WAN VIP once keepalived holds it.
+        wan_vip = (cfg.get("wan_virtual_ip") or "").strip()
+        if cfg.get("enabled") and wan_vip and (cfg.get("role") or "") == "MASTER":
             try:
                 from core import ssl_vpn
                 time.sleep(1.5)

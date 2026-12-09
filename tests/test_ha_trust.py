@@ -223,13 +223,15 @@ def test_wan_vip_writes_second_vrrp_instance(tmp_path, monkeypatch):
     assert text.count('notify "') == 1
 
 
-def test_ssl_vpn_source_uses_multihome_for_wan_vip():
+def test_ssl_vpn_multihome_is_ha_wan_vip_only():
     with open("core/ssl_vpn.py", "r", encoding="utf-8") as handle:
         source = handle.read()
     assert "multihome" in source
+    assert "_ha_wan_vip_active" in source
     assert "refresh_for_wan_vip" in source
-    assert "ensure_wan_input_allow" in source
-    assert "wan_virtual_ip" in source
+    assert "HA WAN VIP not configured" in source
+    assert "standalone box must keep stock OpenVPN" in source
+    assert "Only when HA WAN VIP is configured" in source
 
 
 def test_backup_wan_vip_persists_in_ha_config(fresh_db):

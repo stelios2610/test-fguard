@@ -1,8 +1,9 @@
 {
-  "version": "1.0.89",
+  "version": "1.0.90",
   "date": "2026-12-09",
   "product": "FGUARD",
   "changelog": [
+    "SSL VPN multihome / VIP INPUT allow run only when HA is enabled with a WAN VIP — a standalone firewall keeps normal OpenVPN behavior.",
     "SSL VPN over WAN VIP: OpenVPN uses multihome so replies leave from the VIP (mail DNAT worked; SSL replies from the node WAN IP were dropped by the ISP NAT).",
     "HA Apply / MASTER promote refreshes SSL VPN and opens the SSL port on WAN INPUT.",
     "All HA WAN VIP fixes: BACKUP keeps WAN VIP, shared VIP sync, WAN listen ports, DNAT re-apply on failover.",
