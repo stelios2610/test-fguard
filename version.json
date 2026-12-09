@@ -1,9 +1,10 @@
 {
-  "version": "1.0.73",
+  "version": "1.0.74",
   "date": "2026-12-09",
   "product": "FGUARD",
   "changelog": [
-    "HA trust now enables root key-only SSH (PermitRootLogin prohibit-password) on both nodes so policy clone can log in after the key is installed.",
+    "HA SSH trust and policy push are MASTER-only. BACKUP Save no longer reads host keys or starts sync, and firewall.db is never rsynced so the backup cannot inherit MASTER role.",
+    "HA trust enables root key-only SSH (PermitRootLogin prohibit-password) so policy clone can log in after the key is installed.",
     "On MASTER HA Save, SSH login trust is installed automatically with the shared Auth Password. No ssh-copy-id and no pasting of host keys.",
     "HA wording is FGUARD-only. Policy clone keeps the backup looking like the master while the backup keeps its own role, password, and license.",
     "HA can clone the master policy. Apply/Start on MASTER turns on full policy sync, pushes rules/NAT/groups/traffic settings to the backup, and starts session sync when conntrackd is available.",
@@ -13,10 +14,9 @@
     "Fresh install pulls AegisGuard main, so a new box starts on the current release instead of the old test-fguard main tree.",
     "Dashboard is a FireWatch-style analyst view. Bandwidth over time, events by hour, action mix, threat severity, top talkers, destinations, and rules refresh while the page is open.",
     "Email alerts work from Settings. Test Email uses the SMTP fields on that page. CRITICAL and HIGH IPS threats, DDoS blocks, and optional auth failures can send mail when Email Alerts is enabled.",
-    "Traffic has IPS exempt ports. Add a custom TCP port there so a DNAT service, such as an admin panel on 8444, skips Suricata and the address block. Built-in mail ports stay exempt. After this update, add 8444 once if you use that panel.",
-    "Internet is allowed by the Outgoing policy. NAT only changes the address. Traffic through the firewall that matches no rule is dropped. SSL VPN and site-to-site stay open. Disable Outgoing to cut internet.",
-    "A new installation does not add Default Block All OUT, and an update does not put that rule back. Default Block All IN still drops unmatched WAN traffic aimed at the firewall.",
-    "A firewall rule can leave one device out of Web Filter, Application Control, or both. The two boxes are separate. HTTPS inspection still applies.",
-    "Web Filter categories for social, anonymizers, and peer-to-peer are blocked by name during HTTPS inspection. Serious Suricata rules drop, and a downloaded file is scanned before the browser saves it."
+    "Traffic has IPS exempt ports. Add a custom TCP port there so a DNAT service, such as an admin panel on 8444, skips Suricata and the address block. Built-in mail ports stay exempt.",
+    "Internet is allowed by the Outgoing policy. NAT only changes the address. Traffic through the firewall that matches no rule is dropped. SSL VPN and site-to-site stay open.",
+    "A new installation does not add Default Block All OUT, and an update does not put that rule back.",
+    "A firewall rule can leave one device out of Web Filter, Application Control, or both."
   ]
 }

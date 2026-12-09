@@ -29,7 +29,7 @@ def test_schedules_groups_and_vlan_scope_stay_selective():
 
 def test_ha_policy_keeps_the_node_password():
     assert "firewall.db" in rsync_excludes(True)
-    assert "firewall.db" not in rsync_excludes(False)
+    assert "firewall.db" in rsync_excludes(False)
     assert "updates" in rsync_excludes(True)
     document = sanitize_policy(build_policy(
         [{"id": 1, "name": "web"}],

@@ -36,7 +36,7 @@
         </div>
       </div>
     </div>
-    <p class="text-muted">Policy clone: the backup keeps its own role, password, and license, and receives the master’s rules, NAT, groups, and traffic policy. On MASTER Save, SSH trust is set up automatically with the shared Auth Password. Apply/Start turns full policy sync on, starts session sync when conntrackd is available, and pushes once to the peer. Clients should use the Virtual IP only.</p>
+    <p class="text-muted">Policy clone: the backup keeps its own role, password, and license, and receives the master’s rules, NAT, groups, and traffic policy. Only the MASTER sets up SSH trust and pushes policy. The BACKUP never initiates SSH trust. Apply/Start on MASTER turns full policy sync on and pushes once to the peer. Clients should use the Virtual IP only.</p>
     <div style="display:flex;gap:16px;flex-wrap:wrap;margin:10px 0 12px">
       <div>
         <div class="text-muted" style="font-size:11px">POLICY CLONE</div>
@@ -116,8 +116,8 @@
     </div>
     <div class="form-group">
       <label class="form-label">Peer SSH host key <span class="text-muted">(optional)</span></label>
-      <textarea class="form-control font-mono" id="ha-hostkey" rows="3" placeholder="Leave empty — Save sets host key and SSH login automatically">{{ ha.peer_hostkey or '' }}</textarea>
-      <div class="text-muted" style="font-size:11px">Leave empty on MASTER Save. The master reads the backup host key and installs SSH login using the shared Auth Password. No ssh-copy-id.</div>
+      <textarea class="form-control font-mono" id="ha-hostkey" rows="3" placeholder="MASTER only — leave empty on Save">{{ ha.peer_hostkey or '' }}</textarea>
+      <div class="text-muted" style="font-size:11px">MASTER only. Leave empty on MASTER Save — it reads the backup host key and installs SSH login with the Auth Password. On BACKUP leave this empty; the backup never sets up SSH trust.</div>
     </div>
     <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:12px">
       <input type="checkbox" id="ha-preempt" {% if ha.preempt %}checked{% endif %}>
@@ -156,8 +156,7 @@
     </div>
   </div>
   <div class="alert alert-info" style="margin-top:12px">
-    <strong>Requirement:</strong> SSH key-based auth must be set up: <code>ssh-copy-id root@&lt;BACKUP_IP&gt;</code>.
-    Paste that peer's <code>ssh-ed25519</code> host key above. Sync will not connect until the key matches.
+    <strong>Requirement:</strong> On the <strong>MASTER</strong> only, Save with Peer IP + Auth Password. The master installs SSH trust on the backup automatically. The BACKUP never sets up SSH keys.
   </div>
   <button class="btn btn-secondary" onclick="saveHAConfig()">Save Sync Settings</button>
   <button class="btn btn-primary" onclick="syncNow()" style="margin-left:8px">Sync Now</button>
@@ -177,8 +176,7 @@
         <li>Set Peer IP = BACKUP LAN IP</li>
         <li>Set Auth Password (same on both)</li>
         <li>Enable Auto Sync, Sync Target = BACKUP IP</li>
-        <li>One-time SSH login trust: <code>ssh-copy-id root@&lt;BACKUP_IP&gt;</code></li>
-        <li>Click <strong>Save</strong> — peer host key is read automatically from the backup IP</li>
+        <li>Click <strong>Save</strong> — MASTER reads the backup host key and installs SSH trust (BACKUP does not)</li>
         <li>Click <strong>Apply / Start</strong> (turns on full policy clone and pushes once)</li>
       </ol>
     </div>
@@ -191,7 +189,8 @@
         <li>Same VRRP Router ID as MASTER</li>
         <li>Set Peer IP = MASTER LAN IP</li>
         <li>Same Auth Password as MASTER</li>
-        <li>Click <strong>Apply / Start</strong> (keeps local password/license/role)</li>
+        <li>Leave Peer SSH host key empty — BACKUP never sets up SSH trust</li>
+        <li>Click <strong>Save</strong>, then <strong>Apply / Start</strong> (keeps local password/license/role)</li>
       </ol>
     </div>
   </div>
