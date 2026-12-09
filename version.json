@@ -1,8 +1,9 @@
 {
-  "version": "1.0.86",
+  "version": "1.0.87",
   "date": "2026-12-09",
   "product": "FGUARD",
   "changelog": [
+    "WAN inbound VPN: open the configured SSL VPN and WireGuard listen ports (not only 1194), and surface when WAN VIP is not held so ISP forwards have nowhere to land.",
     "BACKUP HA Save keeps WAN VIP in the local database; missing wan_* columns are added on save.",
     "HA policy clone pushes shared LAN/WAN VIP and auth settings to BACKUP without changing role or priority.",
     "OTA check picks the newest trusted mirror so a stale jsDelivr cache cannot hide a newer update.",

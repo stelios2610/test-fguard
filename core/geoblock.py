@@ -222,13 +222,22 @@ def apply_geoblock():
     return True, "Geoblock active: %d CIDRs, allowed countries: %s" % (count, ", ".join(allowed))
 
 
-def wan_input_rules(wan, peers, ipset_name):
+def wan_input_rules(wan, peers, ipset_name, ssl_ports=None, wg_ports=None):
     """FGUARD_INPUT lines, in order.
 
     An allowed country returns to the policy chain. Default Block All IN
-    then drops whatever no earlier rule allows. OpenVPN stays accepted
-    here, and site-to-site ports stay limited to known peers.
+    then drops whatever no earlier rule allows. SSL VPN and WireGuard
+    listen ports stay accepted here (WAN VIP inbound). IKE/NAT-T stay
+    limited to known peers.
     """
+    if ssl_ports is None or wg_ports is None:
+        try:
+            from core.rules_engine import vpn_inbound_ports
+            detected_ssl, detected_wg = vpn_inbound_ports()
+        except Exception:
+            detected_ssl, detected_wg = [1194], [51820]
+        ssl_ports = list(ssl_ports or detected_ssl)
+        wg_ports = list(wg_ports or detected_wg)
     rules = [
         "-m state --state ESTABLISHED,RELATED -j ACCEPT",
         "-i lo -j ACCEPT",
@@ -237,15 +246,18 @@ def wan_input_rules(wan, peers, ipset_name):
         "-i %s -s 192.168.0.0/16 -j RETURN" % wan,
         "! -i %s -j RETURN" % wan,
         "-i %s -p tcp -m multiport --dports 22,80,8080,8888 -j DROP" % wan,
-        "-i %s -p udp --dport 1194 -j ACCEPT" % wan,
-        "-i %s -p tcp --dport 1194 -j ACCEPT" % wan,
     ]
+    for port in ssl_ports:
+        rules.append("-i %s -p udp --dport %s -j ACCEPT" % (wan, port))
+        rules.append("-i %s -p tcp --dport %s -j ACCEPT" % (wan, port))
+    for port in wg_ports:
+        rules.append("-i %s -p udp --dport %s -j ACCEPT" % (wan, port))
     for peer in peers or []:
         rules.append(
-            "-i %s -p udp -m multiport --dports 500,4500,51820 -s %s -j ACCEPT" % (wan, peer)
+            "-i %s -p udp -m multiport --dports 500,4500 -s %s -j ACCEPT" % (wan, peer)
         )
     if peers:
-        rules.append("-i %s -p udp -m multiport --dports 500,4500,51820 -j DROP" % wan)
+        rules.append("-i %s -p udp -m multiport --dports 500,4500 -j DROP" % wan)
     rules.append("-i %s -m set --match-set %s src -j RETURN" % (wan, ipset_name))
     rules.append("-i %s -j DROP" % wan)
     return rules

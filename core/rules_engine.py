@@ -298,18 +298,59 @@ def _append_rule(rule):
     return True, "OK" if installed else "Stored"
 
 
-def wan_keep_args(wan, peers):
-    """Accept VPN on the WAN before the unhandled drop. Management ports stay closed."""
+def vpn_inbound_ports():
+    """SSL VPN and WireGuard listen ports that must stay open on WAN (incl. WAN VIP)."""
+    ssl_ports = set()
+    try:
+        cfg = database.get_ssl_vpn_config() or {}
+        ssl_ports.add(int(cfg.get("port") or 1194))
+    except (TypeError, ValueError, Exception):
+        ssl_ports.add(1194)
+    if not ssl_ports:
+        ssl_ports.add(1194)
+    wg_ports = {51820}
+    try:
+        for tunnel in database.get_bov_tunnels() or []:
+            kind = (tunnel.get("type") or "").lower()
+            if "wireguard" not in kind and kind not in ("wg", "wireguard"):
+                continue
+            if tunnel.get("enabled") is not None and not int(tunnel.get("enabled") or 0):
+                continue
+            try:
+                wg_ports.add(int(tunnel.get("wg_port") or 51820))
+            except (TypeError, ValueError):
+                wg_ports.add(51820)
+    except Exception:
+        pass
+    return sorted(ssl_ports), sorted(wg_ports)
+
+
+def wan_keep_args(wan, peers, ssl_ports=None, wg_ports=None):
+    """Accept VPN on the WAN before the unhandled drop. Management ports stay closed.
+
+    SSL VPN and WireGuard listen ports are open (dest may be the WAN VIP).
+    IKE/NAT-T stay peer-scoped when peer IPs are known.
+    """
+    if ssl_ports is None or wg_ports is None:
+        detected_ssl, detected_wg = vpn_inbound_ports()
+        ssl_ports = list(ssl_ports or detected_ssl)
+        wg_ports = list(wg_ports or detected_wg)
     rules = []
-    for proto in ("udp", "tcp"):
+    for port in ssl_ports:
+        for proto in ("udp", "tcp"):
+            rules.append([
+                "-A", RULES_IN, "-i", wan, "-p", proto, "--dport", str(port),
+                "-m", "comment", "--comment", "fguard_wan_openvpn", "-j", "ACCEPT",
+            ])
+    for port in wg_ports:
         rules.append([
-            "-A", RULES_IN, "-i", wan, "-p", proto, "--dport", "1194",
-            "-m", "comment", "--comment", "fguard_wan_openvpn", "-j", "ACCEPT",
+            "-A", RULES_IN, "-i", wan, "-p", "udp", "--dport", str(port),
+            "-m", "comment", "--comment", "fguard_wan_wireguard", "-j", "ACCEPT",
         ])
     for peer in peers or []:
         rules.append([
             "-A", RULES_IN, "-i", wan, "-p", "udp", "-m", "multiport",
-            "--dports", "500,4500,51820", "-s", peer,
+            "--dports", "500,4500", "-s", peer,
             "-m", "comment", "--comment", "fguard_wan_peer", "-j", "ACCEPT",
         ])
     return rules

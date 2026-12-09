@@ -495,6 +495,8 @@ def get_ha_status():
         "current_role": "unknown",
         "virtual_ip_held": False,
         "wan_virtual_ip_held": False,
+        "inbound_vpn_ready": False,
+        "wan_vip_hint": "",
         "peer_reachable": False,
         "peer_latency_ms": 0,
         "full_policy": database.get_setting("ha_full_policy", "0") == "1",
@@ -521,6 +523,30 @@ def get_ha_status():
         status["virtual_ip_held"] = vip in addrs
     if wan_vip:
         status["wan_virtual_ip_held"] = wan_vip in addrs
+        if status["wan_virtual_ip_held"]:
+            status["inbound_vpn_ready"] = True
+            status["wan_vip_hint"] = (
+                "WAN VIP is on this node — ISP port forward must target %s"
+                % wan_vip
+            )
+        elif status["keepalived_active"]:
+            status["wan_vip_hint"] = (
+                "WAN VIP is configured but not held here. ISP forward to %s "
+                "will drop until MASTER shows Holding (Hyper-V: enable MAC "
+                "address spoofing on the WAN NIC)."
+                % wan_vip
+            )
+        else:
+            status["wan_vip_hint"] = (
+                "Apply / Start HA so this node can hold WAN VIP %s before "
+                "ISP port forwards will deliver VPN packets."
+                % wan_vip
+            )
+    else:
+        status["wan_vip_hint"] = (
+            "No WAN VIP set. Port-forward to the node WAN IP only works on "
+            "this box; failover will not keep the same inbound endpoint."
+        )
 
     # Detect current role from keepalived state
     ok3, state_out, _ = run(["bash", "-c",

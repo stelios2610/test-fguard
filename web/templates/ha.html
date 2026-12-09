@@ -42,6 +42,7 @@
       </div>
     </div>
     <p class="text-muted">Policy clone: the backup keeps its own role, password, and license, and receives the master’s rules, NAT, groups, traffic policy, VLANs, and VPN (SSL / WireGuard / site-to-site). VLAN IPs and VPN services start only when a node becomes MASTER. Optional WAN Virtual IP floats on the WAN NIC so ISP port forwards and inbound VPN keep the same endpoint after failover. Only the MASTER sets up SSH trust and pushes policy. LAN clients use the LAN VIP; internet VPN uses the WAN VIP.</p>
+    <div id="st-wan-hint" class="alert alert-warning" style="display:none;margin-top:10px"></div>
     <div style="display:flex;gap:16px;flex-wrap:wrap;margin:10px 0 12px">
       <div>
         <div class="text-muted" style="font-size:11px">POLICY CLONE</div>
@@ -216,7 +217,7 @@
     </div>
   </div>
   <div class="alert alert-warning" style="margin-top:12px">
-    Both nodes must have <code>apt install keepalived</code>. Clients connect to the <strong>Virtual IP</strong> — it automatically moves to the active MASTER.
+    Both nodes need keepalived. On Hyper-V enable <strong>MAC address spoofing</strong> on the WAN (and LAN) NIC of both VMs or the floating VIP will not answer ARP. ISP port forward must target the <strong>WAN VIP</strong>, and MASTER must show <strong>Holding VIP</strong> for WAN before VPN packets arrive — without that, the forward has nowhere to land.
   </div>
 </div>
 
@@ -241,6 +242,16 @@ async function refreshStatus() {
   } else {
     wanHeld.textContent = 'Not set';
     wanHeld.style.color = 'var(--text-muted)';
+  }
+  const wanHint = document.getElementById('st-wan-hint');
+  if (wanHint) {
+    if (s.wan_vip_hint) {
+      wanHint.style.display = 'block';
+      wanHint.className = 'alert ' + (s.inbound_vpn_ready ? 'alert-info' : 'alert-warning');
+      wanHint.textContent = s.wan_vip_hint;
+    } else {
+      wanHint.style.display = 'none';
+    }
   }
 
   const kpBadge = document.getElementById('st-kp');
