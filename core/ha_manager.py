@@ -168,6 +168,19 @@ start_firewall() {
 
 logger -t fguard-ha "VRRP transition: $NAME -> $STATE"
 
+PY=python3
+[ -x "$ROOT/venv/bin/python" ] && PY="$ROOT/venv/bin/python"
+
+run_ha_hook() {
+    local fn="$1"
+    ( cd "$ROOT" && "$PY" -c "
+import sys
+sys.path.insert(0, '$ROOT')
+from core.ha_manager import $fn
+$fn()
+" ) 2>&1 | logger -t fguard-ha || true
+}
+
 case "$STATE" in
     MASTER)
         # We became master — firewall, VLANs, and VPNs come up here
@@ -175,25 +188,13 @@ case "$STATE" in
         systemctl start dnsmasq 2>/dev/null
         # Re-apply NAT masquerade
         iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE 2>/dev/null || true
-        python3 -c "
-import sys; sys.path.insert(0,'$ROOT')
-from core.ha_manager import activate_failover_services
-activate_failover_services()
-" 2>/dev/null
+        run_ha_hook activate_failover_services
         ;;
     BACKUP)
-        python3 -c "
-import sys; sys.path.insert(0,'$ROOT')
-from core.ha_manager import demote_failover_services
-demote_failover_services()
-" 2>/dev/null
+        run_ha_hook demote_failover_services
         ;;
     FAULT)
-        python3 -c "
-import sys; sys.path.insert(0,'$ROOT')
-from core.ha_manager import demote_failover_services
-demote_failover_services()
-" 2>/dev/null
+        run_ha_hook demote_failover_services
         ;;
 esac
 """
@@ -313,6 +314,17 @@ def is_active_node():
     return (cfg.get("role") or "") == "MASTER"
 
 
+def ensure_notify_script():
+    """Rewrite /etc/keepalived/fguard-notify.sh after OTA so both nodes get VPN activate."""
+    if not IS_LINUX:
+        return False
+    try:
+        _write_notify_script()
+        return True
+    except Exception:
+        return False
+
+
 def activate_failover_services():
     """Bring up VLANs and VPNs after this node becomes VRRP MASTER."""
     from core import bov_manager, network_manager, ssl_vpn
@@ -332,24 +344,33 @@ def activate_failover_services():
     except Exception as exc:
         database.add_log("WARN", details="HA MASTER tunnel restore failed: %s" % exc)
 
+    # Force every enabled tunnel up — restore alone can skip already-written confs.
     for tunnel in database.get_bov_tunnels():
-        if tunnel.get("type") != "SSL-OpenVPN" or not tunnel.get("enabled", 1):
+        if not tunnel.get("enabled", 1):
             continue
         try:
-            bov_manager.apply_ssl_site_tunnel(tunnel)
+            ok, msg = bov_manager.connect_tunnel(tunnel)
+            if not ok:
+                database.add_log(
+                    "WARN",
+                    details="HA MASTER tunnel %s: %s" % (tunnel.get("name"), msg),
+                )
         except Exception as exc:
             database.add_log(
                 "WARN",
-                details="HA MASTER SSL site tunnel %s failed: %s" % (tunnel.get("name"), exc),
+                details="HA MASTER tunnel %s failed: %s" % (tunnel.get("name"), exc),
             )
 
     try:
         cfg = database.get_ssl_vpn_config() or {}
         wants = int(cfg.get("enabled") or 0) == 1 or (cfg.get("status") or "") == "Running"
         if wants and (cfg.get("ca_cert") or cfg.get("server_cert")):
+            _materialize_ssl_vpn_pki(cfg)
             ssl_vpn.write_auth_script()
             ssl_vpn.write_server_config()
-            ssl_vpn.start_server()
+            ok, msg = ssl_vpn.start_server()
+            if not ok:
+                database.add_log("WARN", details="HA MASTER SSL VPN start failed: %s" % msg)
     except Exception as exc:
         database.add_log("WARN", details="HA MASTER SSL VPN start failed: %s" % exc)
 
@@ -358,7 +379,35 @@ def activate_failover_services():
     except Exception:
         pass
 
-    database.add_log("WARN", details="HA: became MASTER — VLAN/VPN activated")
+    tunnels = database.get_bov_tunnels()
+    database.add_log(
+        "WARN",
+        details="HA: became MASTER — VLAN/VPN activated (%d tunnels)" % len(tunnels),
+    )
+
+
+def _materialize_ssl_vpn_pki(cfg):
+    """Write synced SSL VPN cert blobs to disk so OpenVPN/PKI helpers can find them."""
+    from core.ssl_vpn import PKI_DIR
+    os.makedirs(PKI_DIR, mode=0o700, exist_ok=True)
+    mapping = {
+        "ca.crt": cfg.get("ca_cert") or "",
+        "server.crt": cfg.get("server_cert") or "",
+        "server.key": cfg.get("server_key") or "",
+        "dh.pem": cfg.get("dh_params") or "",
+        "ta.key": cfg.get("ta_key") or "",
+    }
+    for name, body in mapping.items():
+        if not (body or "").strip():
+            continue
+        path = os.path.join(PKI_DIR, name)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(body if body.endswith("\n") else body + "\n")
+        mode = 0o600 if name.endswith(".key") else 0o644
+        try:
+            os.chmod(path, mode)
+        except OSError:
+            pass
 
 
 def demote_failover_services():
