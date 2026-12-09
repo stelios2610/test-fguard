@@ -1787,8 +1787,11 @@ async def api_traffic_protoid(request: Request):
 @app.post("/api/ha/full-policy")
 async def api_ha_full_policy(request: Request):
     data = await request.json()
-    database.set_setting("ha_full_policy", "1" if data.get("enabled") else "0")
-    return {"status": "ok", "message": "Full policy sync %s" % ("on" if data.get("enabled") else "off")}
+    enabled = bool(data.get("enabled"))
+    database.set_setting("ha_full_policy", "1" if enabled else "0")
+    if enabled:
+        return {"status": "ok", "message": "WatchGuard-style full policy clone on"}
+    return {"status": "ok", "message": "Full policy sync off"}
 
 
 @app.post("/api/traffic/measure")

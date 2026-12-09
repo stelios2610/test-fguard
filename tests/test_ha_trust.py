@@ -61,3 +61,12 @@ def test_ha_health_check_accepts_legacy_aegisguard_unit():
     assert "systemctl is-active --quiet fguard" in source
     assert "systemctl is-active --quiet aegisguard" in source
     assert 'script "/usr/bin/systemctl is-active fguard"' not in source
+
+
+def test_watchguard_clone_uses_peer_fallback_and_policy_import_reload():
+    with open("core/ha_manager.py", "r", encoding="utf-8") as handle:
+        source = handle.read()
+    assert 'cfg.get("sync_peer") or cfg.get("peer_ip")' in source
+    assert "import_policy_on_backup" in source
+    assert 'database.set_setting("ha_full_policy", "1")' in source
+    assert "WatchGuard-style" in source

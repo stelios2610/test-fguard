@@ -30,14 +30,25 @@ def test_schedules_groups_and_vlan_scope_stay_selective():
 def test_ha_policy_keeps_the_node_password():
     assert "firewall.db" in rsync_excludes(True)
     assert "firewall.db" not in rsync_excludes(False)
+    assert "updates" in rsync_excludes(True)
     document = sanitize_policy(build_policy(
         [{"id": 1, "name": "web"}],
         [],
         [],
-        {"ha_full_policy": "1", "admin_password_hash": "secret", "fleet_token": "tok"},
+        {
+            "ha_full_policy": "1",
+            "admin_password_hash": "secret",
+            "fleet_token": "tok",
+            "traffic_ips_enabled": "1",
+            "mail_alerts_enabled": "1",
+            "wan_interface": "eth0",
+        },
     ))
     assert "admin_password_hash" not in document["settings"]
+    assert "wan_interface" not in document["settings"]
     assert document["settings"]["ha_full_policy"] == "1"
+    assert document["settings"]["traffic_ips_enabled"] == "1"
+    assert document["settings"]["mail_alerts_enabled"] == "1"
 
 
 def test_lists_graphs_and_protocol_names():

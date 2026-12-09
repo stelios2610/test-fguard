@@ -36,11 +36,25 @@
         </div>
       </div>
     </div>
-    <p class="text-muted">Full policy sync is {{ 'on' if full_policy else 'off' }}. When it is on, the backup keeps its own role and password and receives the rules, NAT, and groups. Open connections still move with conntrackd. Pull the cable to test failover.</p>
+    <p class="text-muted">WatchGuard-style clone: the backup keeps its own role, password, and license, and receives the master’s rules, NAT, groups, and traffic policy. Apply/Start on MASTER turns full policy sync on, starts session sync when conntrackd is available, and pushes once to the peer. Clients should use the Virtual IP only.</p>
+    <div style="display:flex;gap:16px;flex-wrap:wrap;margin:10px 0 12px">
+      <div>
+        <div class="text-muted" style="font-size:11px">POLICY CLONE</div>
+        <div id="st-policy">{{ 'On' if full_policy else 'Off' }}</div>
+      </div>
+      <div>
+        <div class="text-muted" style="font-size:11px">SESSION SYNC</div>
+        <div id="st-session">—</div>
+      </div>
+      <div>
+        <div class="text-muted" style="font-size:11px">LAST SYNC</div>
+        <div id="st-sync">—</div>
+      </div>
+    </div>
     <div class="btn-group">
       <button class="btn btn-success" onclick="applyHA()">Apply / Start</button>
       <button class="btn btn-danger" onclick="stopHA()">Stop</button>
-      <button class="btn btn-secondary" onclick="syncNow()">Sync Config to Peer</button>
+      <button class="btn btn-secondary" onclick="syncNow()">Clone to Peer Now</button>
       <button class="btn btn-secondary" onclick="setFullPolicy(true)">Full policy sync</button>
       <button class="btn btn-secondary" onclick="setFullPolicy(false)">Files only</button>
     </div>
@@ -61,8 +75,9 @@
         </select>
       </div>
       <div class="form-group">
-        <label class="form-label">Sync Interface (LAN)</label>
+        <label class="form-label">VIP / VRRP Interface (LAN)</label>
         <input class="form-control font-mono" id="ha-iface" value="{{ ha.interface or 'eth1' }}">
+        <div class="text-muted" style="font-size:11px">Use the LAN NIC that should hold the Virtual IP (e.g. eth1). Not the dedicated HA cable.</div>
       </div>
     </div>
     <div class="form-row">
@@ -118,8 +133,8 @@
 <!-- ── Config Sync Card ── -->
 <div class="card">
   <div class="card-header">
-    <div><div class="card-title">Configuration Sync</div>
-      <div class="card-sub">Automatically sync FGUARD config from MASTER to BACKUP</div></div>
+    <div><div class="card-title">WatchGuard-style Clone</div>
+      <div class="card-sub">MASTER pushes policy so BACKUP matches and can take over</div></div>
   </div>
   <div class="grid grid-3">
     <div>
@@ -156,25 +171,27 @@
       <div style="font-weight:700;margin-bottom:8px;color:var(--success)">MASTER Node</div>
       <ol style="padding-left:18px;line-height:2">
         <li>Set Role = <strong>MASTER</strong>, Priority = <strong>100</strong></li>
-        <li>Set Virtual IP (e.g. <code>10.0.0.254/24</code>)</li>
+        <li>VIP / VRRP Interface = <strong>LAN</strong> NIC</li>
+        <li>Set Virtual IP (e.g. <code>10.16.0.254/24</code>)</li>
         <li>Set VRRP Router ID (e.g. <code>51</code>)</li>
-        <li>Set Peer IP = BACKUP node's LAN IP</li>
+        <li>Set Peer IP = BACKUP LAN IP</li>
         <li>Set Auth Password (same on both)</li>
-        <li>Enable Auto Sync, set Sync Target = BACKUP IP</li>
+        <li>Enable Auto Sync, Sync Target = BACKUP IP</li>
         <li>Run: <code>ssh-copy-id root@&lt;BACKUP_IP&gt;</code></li>
-        <li>Paste the peer host key from <code>ssh-keyscan -t ed25519 &lt;BACKUP_IP&gt;</code></li>
-        <li>Click <strong>Apply / Start</strong></li>
+        <li>Paste host key from <code>ssh-keyscan -t ed25519 &lt;BACKUP_IP&gt;</code></li>
+        <li>Click <strong>Apply / Start</strong> (turns on full policy clone and pushes once)</li>
       </ol>
     </div>
     <div>
       <div style="font-weight:700;margin-bottom:8px;color:var(--warning)">BACKUP Node</div>
       <ol style="padding-left:18px;line-height:2">
         <li>Set Role = <strong>BACKUP</strong>, Priority = <strong>90</strong></li>
+        <li>VIP / VRRP Interface = same <strong>LAN</strong> NIC name style</li>
         <li>Same Virtual IP as MASTER</li>
         <li>Same VRRP Router ID as MASTER</li>
-        <li>Set Peer IP = MASTER node's LAN IP</li>
+        <li>Set Peer IP = MASTER LAN IP</li>
         <li>Same Auth Password as MASTER</li>
-        <li>Click <strong>Apply / Start</strong></li>
+        <li>Click <strong>Apply / Start</strong> (keeps local password/license/role)</li>
       </ol>
     </div>
   </div>
@@ -206,6 +223,19 @@ async function refreshStatus() {
   peerBadge.className = 'badge badge-' + (s.peer_reachable ? 'allow' : 'block');
   if (s.peer_reachable && s.peer_latency_ms)
     document.getElementById('st-peer-lat').textContent = s.peer_latency_ms + 'ms';
+
+  const policy = document.getElementById('st-policy');
+  if (policy) policy.textContent = s.full_policy ? 'On' : 'Off';
+  const session = document.getElementById('st-session');
+  if (session) session.textContent = s.session_sync ? 'On' : (s.session_sync_msg || 'Off');
+  const sync = document.getElementById('st-sync');
+  if (sync) {
+    if (s.last_sync_at) {
+      sync.textContent = (s.last_sync_ok ? 'OK ' : 'Fail ') + s.last_sync_at.replace('T', ' ');
+    } else {
+      sync.textContent = '—';
+    }
+  }
 }
 
 async function saveHAConfig() {

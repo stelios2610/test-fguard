@@ -206,6 +206,15 @@ def apply_ha():
     if not IS_LINUX:
         return False, "HA requires Linux"
 
+    cfg = database.get_ha_config()
+    # WatchGuard-style: MASTER keeps the backup looking like itself.
+    if (cfg.get("role") or "") == "MASTER":
+        database.set_setting("ha_full_policy", "1")
+        if not cfg.get("sync_enabled"):
+            database.save_ha_config(sync_enabled=1)
+        if not (cfg.get("sync_peer") or "").strip() and (cfg.get("peer_ip") or "").strip():
+            database.save_ha_config(sync_peer=(cfg.get("peer_ip") or "").strip())
+
     ok, msg = write_keepalived_config()
     if not ok:
         return False, msg
@@ -218,11 +227,26 @@ def apply_ha():
         if not ok_inst:
             return False, f"Failed to install keepalived: {err_inst}"
 
+    # Session sync package for open connections across failover.
+    ok_ct, _, _ = run(["which", "conntrackd"])
+    if not ok_ct:
+        database.add_log("INFO", details="HA: installing conntrackd...")
+        run(["apt-get", "install", "-y", "conntrackd"], timeout=120)
+
     run(["systemctl", "enable", "keepalived"])
     ok3, out, err = run(["systemctl", "restart", "keepalived"])
     if ok3:
         database.add_log("INFO", details="HA keepalived started/reloaded")
-        _start_session_sync(database.get_ha_config())
+        cfg = database.get_ha_config()
+        _start_session_sync(cfg)
+        if (cfg.get("role") or "") == "MASTER":
+            start_sync()
+            peer = (cfg.get("sync_peer") or cfg.get("peer_ip") or "").strip()
+            if peer and (cfg.get("peer_hostkey") or "").strip():
+                try:
+                    _do_sync(peer)
+                except Exception:
+                    pass
         return True, "keepalived restarted"
     return False, err or out
 
@@ -239,8 +263,12 @@ def _start_session_sync(cfg):
         if ok and out:
             local_ip = out.split()[3].split("/")[0]
         sync_ok, sync_msg = install_session_sync(local_ip, peer, iface)
+        database.set_setting("ha_session_sync", "1" if sync_ok else "0")
+        database.set_setting("ha_session_sync_msg", sync_msg)
         database.add_log("INFO" if sync_ok else "WARN", details="HA session sync: " + sync_msg)
     except Exception as exc:
+        database.set_setting("ha_session_sync", "0")
+        database.set_setting("ha_session_sync_msg", str(exc))
         database.add_log("WARN", details="HA session sync: " + str(exc))
 
 
@@ -259,6 +287,12 @@ def get_ha_status():
         "virtual_ip_held": False,
         "peer_reachable": False,
         "peer_latency_ms": 0,
+        "full_policy": database.get_setting("ha_full_policy", "0") == "1",
+        "session_sync": database.get_setting("ha_session_sync", "0") == "1",
+        "session_sync_msg": database.get_setting("ha_session_sync_msg", "") or "",
+        "last_sync_ok": database.get_setting("ha_last_sync_ok", "") == "1",
+        "last_sync_at": database.get_setting("ha_last_sync_at", "") or "",
+        "last_sync_msg": database.get_setting("ha_last_sync_msg", "") or "",
     }
 
     if not IS_LINUX:
@@ -283,6 +317,10 @@ def get_ha_status():
         status["current_role"] = "MASTER"
     else:
         status["current_role"] = cfg.get("role", "unknown")
+
+    ok_ct, out_ct, _ = run(["systemctl", "is-active", "conntrackd"])
+    if ok_ct and out_ct.strip() == "active":
+        status["session_sync"] = True
 
     # Ping peer
     peer = cfg.get("peer_ip", "")
@@ -334,7 +372,7 @@ def stop_sync():
 def sync_now():
     """Perform immediate config sync to peer."""
     cfg = database.get_ha_config()
-    peer = cfg.get("sync_peer", "")
+    peer = (cfg.get("sync_peer") or cfg.get("peer_ip") or "").strip()
     if not peer:
         return False, "No sync peer configured"
     return _do_sync(peer)
@@ -425,13 +463,40 @@ def _do_sync(peer_ip):
     ok, _, err = run(command, timeout=60)
 
     if ok:
-        run(ssh_reload_command(peer_ip), timeout=10)
-        database.add_log("INFO", details=f"HA sync completed to {peer_ip}")
-        return True, f"Synced to {peer_ip}"
+        reload_ok, _, reload_err = run(ssh_reload_command(peer_ip), timeout=30)
+        message = "Synced policy to %s" % peer_ip
+        if full_policy:
+            message = "Synced WatchGuard-style policy to %s" % peer_ip
+        if not reload_ok and reload_err:
+            message += " (peer reload: %s)" % reload_err.strip()[:120]
+        _record_sync(True, message)
+        database.add_log("INFO", details="HA sync completed to %s" % peer_ip)
+        return True, message
+    _record_sync(False, err or "sync failed")
     return False, err
 
 
+def _record_sync(ok, message):
+    database.set_setting("ha_last_sync_ok", "1" if ok else "0")
+    database.set_setting("ha_last_sync_at", datetime.now().isoformat(timespec="seconds"))
+    database.set_setting("ha_last_sync_msg", (message or "")[:240])
+
+
 def ssh_reload_command(peer_ip):
+    """Ask the backup to import ha-policy.json and reload the live unit."""
+    remote = (
+        "ROOT=/opt/fguard; "
+        "[ -d /opt/aegisguard ] && [ ! -d /opt/fguard ] && ROOT=/opt/aegisguard; "
+        "cd \"$ROOT\" && "
+        "python3 -c \"from core.parity import import_policy_on_backup; "
+        "from core import rules_engine; "
+        "ok=import_policy_on_backup(); "
+        "rules_engine.sync_all_rules() if ok else None\"; "
+        "systemctl reload aegisguard 2>/dev/null || "
+        "systemctl reload fguard 2>/dev/null || "
+        "systemctl restart aegisguard 2>/dev/null || "
+        "systemctl restart fguard 2>/dev/null || true"
+    )
     return [
         "ssh",
         "-o", "StrictHostKeyChecking=yes",
@@ -440,7 +505,7 @@ def ssh_reload_command(peer_ip):
         "-o", "ConnectTimeout=5",
         "-o", "BatchMode=yes",
         "root@%s" % peer_ip.strip(),
-        "systemctl reload fguard",
+        remote,
     ]
 
 
@@ -448,7 +513,7 @@ def _sync_loop():
     while _sync_running:
         cfg = database.get_ha_config()
         interval = cfg.get("sync_interval", 30)
-        peer = cfg.get("sync_peer", "")
+        peer = (cfg.get("sync_peer") or cfg.get("peer_ip") or "").strip()
         if peer and cfg.get("sync_enabled"):
             try:
                 _do_sync(peer)
