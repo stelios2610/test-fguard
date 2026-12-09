@@ -395,6 +395,43 @@ def parse_host_key(text):
     return keytype, blob
 
 
+def fetch_peer_host_key(peer_ip):
+    """Read the peer SSH host key with ssh-keyscan. No manual paste needed."""
+    peer = (peer_ip or "").strip()
+    try:
+        ipaddress.ip_address(peer)
+    except ValueError as exc:
+        raise ValueError("HA peer must be an IP address") from exc
+    if not IS_LINUX:
+        raise ValueError("Peer host key discovery requires Linux")
+    ok, out, err = run(
+        ["ssh-keyscan", "-t", "ed25519", "-T", "5", peer],
+        timeout=15,
+    )
+    text = (out or "").strip()
+    if not ok or not text:
+        detail = (err or out or "no response").strip()
+        raise ValueError(
+            "Could not read the peer SSH host key from %s. Is SSH up on the backup? (%s)"
+            % (peer, detail[:160])
+        )
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        keytype, blob = parse_host_key(line)
+        return "%s %s" % (keytype, blob)
+    raise ValueError("Peer at %s did not return an ssh-ed25519 host key" % peer)
+
+
+def ensure_peer_host_key(peer_ip, host_key=""):
+    """Use a pasted key when present, otherwise discover it from the peer IP."""
+    key = (host_key or "").strip()
+    if key:
+        return " ".join(parse_host_key(key))
+    return fetch_peer_host_key(peer_ip)
+
+
 def known_hosts_line(host, host_key):
     peer = (host or "").strip()
     try:
@@ -442,9 +479,10 @@ def _do_sync(peer_ip):
         return False, "HA peer must be an IP address"
     cfg = database.get_ha_config()
     host_key = (cfg.get("peer_hostkey") or "").strip()
-    if not host_key:
-        return False, "Set the peer SSH host key before sync. On the peer run: ssh-keyscan -t ed25519 %s" % peer_ip
     try:
+        host_key = ensure_peer_host_key(peer_ip, host_key)
+        if host_key != (cfg.get("peer_hostkey") or "").strip():
+            database.save_ha_config(peer_hostkey=host_key)
         write_known_hosts(peer_ip, host_key)
     except ValueError as exc:
         return False, str(exc)

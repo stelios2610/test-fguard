@@ -70,3 +70,22 @@ def test_watchguard_clone_uses_peer_fallback_and_policy_import_reload():
     assert "import_policy_on_backup" in source
     assert 'database.set_setting("ha_full_policy", "1")' in source
     assert "WatchGuard-style" in source
+
+
+def test_peer_host_key_can_be_discovered_from_keyscan_output():
+    from core.ha_manager import parse_host_key
+    line = "10.16.0.2 ssh-ed25519 " + HOST_KEY.split()[1]
+    keytype, blob = parse_host_key(line)
+    assert keytype == "ssh-ed25519"
+    assert blob == HOST_KEY.split()[1]
+
+
+def test_ensure_peer_host_key_keeps_a_pasted_key(monkeypatch):
+    from core import ha_manager
+
+    def boom(_peer):
+        raise AssertionError("keyscan should not run when a key was pasted")
+
+    monkeypatch.setattr(ha_manager, "fetch_peer_host_key", boom)
+    got = ha_manager.ensure_peer_host_key("10.16.0.2", HOST_KEY)
+    assert got.startswith("ssh-ed25519 ")

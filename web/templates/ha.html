@@ -115,9 +115,9 @@
       <input class="form-control font-mono" id="ha-peer" value="{{ ha.peer_ip or '' }}" placeholder="e.g. 10.0.0.2">
     </div>
     <div class="form-group">
-      <label class="form-label">Peer SSH host key</label>
-      <textarea class="form-control font-mono" id="ha-hostkey" rows="3" placeholder="ssh-ed25519 AAAA...">{{ ha.peer_hostkey or '' }}</textarea>
-      <div class="text-muted" style="font-size:11px">On the peer, run <code>ssh-keyscan -t ed25519 &lt;peer-ip&gt;</code> and paste the ssh-ed25519 line. Config sync checks this key and refuses any other.</div>
+      <label class="form-label">Peer SSH host key <span class="text-muted">(optional)</span></label>
+      <textarea class="form-control font-mono" id="ha-hostkey" rows="3" placeholder="Leave empty — Save reads it from the Peer IP">{{ ha.peer_hostkey or '' }}</textarea>
+      <div class="text-muted" style="font-size:11px">Leave empty on Save. The master contacts the backup Peer IP and stores the ssh-ed25519 host key itself.</div>
     </div>
     <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:12px">
       <input type="checkbox" id="ha-preempt" {% if ha.preempt %}checked{% endif %}>
@@ -177,8 +177,8 @@
         <li>Set Peer IP = BACKUP LAN IP</li>
         <li>Set Auth Password (same on both)</li>
         <li>Enable Auto Sync, Sync Target = BACKUP IP</li>
-        <li>Run: <code>ssh-copy-id root@&lt;BACKUP_IP&gt;</code></li>
-        <li>Paste host key from <code>ssh-keyscan -t ed25519 &lt;BACKUP_IP&gt;</code></li>
+        <li>One-time SSH login trust: <code>ssh-copy-id root@&lt;BACKUP_IP&gt;</code></li>
+        <li>Click <strong>Save</strong> — peer host key is read automatically from the backup IP</li>
         <li>Click <strong>Apply / Start</strong> (turns on full policy clone and pushes once)</li>
       </ol>
     </div>
@@ -257,8 +257,9 @@ async function saveHAConfig() {
     enabled: 1,
   };
   try {
-    await POST('/api/ha/config', data);
-    toast('HA configuration saved', 'success');
+    const r = await POST('/api/ha/config', data);
+    if (r.peer_hostkey) document.getElementById('ha-hostkey').value = r.peer_hostkey;
+    toast(r.message || 'HA configuration saved', 'success');
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
 

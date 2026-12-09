@@ -2908,15 +2908,25 @@ async def api_get_ha():
 @app.post("/api/ha/config")
 async def api_save_ha(request: Request):
     data = await request.json()
+    peer = (data.get("peer_ip") or data.get("sync_peer") or "").strip()
     key = (data.get("peer_hostkey") or "").strip()
-    if key:
+    discovered = False
+    if peer:
         try:
-            ha_manager.parse_host_key(key)
+            data["peer_hostkey"] = ha_manager.ensure_peer_host_key(peer, key)
+            discovered = not bool(key)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
-        data["peer_hostkey"] = " ".join(ha_manager.parse_host_key(key))
+    elif key:
+        try:
+            data["peer_hostkey"] = " ".join(ha_manager.parse_host_key(key))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
     database.save_ha_config(**data)
-    return {"status": "ok"}
+    message = "HA configuration saved"
+    if discovered:
+        message = "HA configuration saved. Peer SSH host key was read from %s" % peer
+    return {"status": "ok", "message": message, "peer_hostkey": data.get("peer_hostkey", "")}
 
 @app.post("/api/ha/apply")
 async def api_apply_ha():
