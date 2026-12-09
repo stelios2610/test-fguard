@@ -1,12 +1,12 @@
 {
   "changelog": [
+    "Site-to-site: do not bind NAT-T tunnels to a private HA WAN VIP \u2014 that left IKE_AUTH stuck CONNECTING while the peer looked Up.",
     "HA promote: never reload keepalived while activating \u2014 that demoted SSL mid-failover and dropped LAN.",
     "HA promote: pin WAN VIP with ip addr if needed, then retry site-to-site after VIP is held.",
-    "Site-to-site: bind local_addrs to WAN VIP only when the VIP is on the NIC.",
-    "SSL datapath: do not steer clients into IPsec table 220 unless the tunnel is ESTABLISHED (avoids blackhole)."
+    "SSL datapath: do not steer clients into IPsec table 220 unless the tunnel is ESTABLISHED."
   ],
   "date": "2026-12-09",
-  "sha256": "a8031b860bae93dcbf44e33dd52be452934a2762d249bdb56daba5ddde8af106",
-  "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.95.zip",
-  "version": "1.0.95"
+  "sha256": "775d9d335989639963b29162ef8b986c337115d0ce2042be188c1afe83c2ab1c",
+  "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.96.zip",
+  "version": "1.0.96"
 }

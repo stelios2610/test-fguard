@@ -91,17 +91,25 @@ def _write_swanctl_conf(tunnel):
     dpd_delay  = tunnel.get("dpd_interval", 30)
     dpd_action = "restart" if tunnel.get("dpd_enabled", 1) else "none"
 
-    # Prefer HA WAN VIP only when it is actually on an interface — otherwise
-    # swanctl initiate fails and S2S stays Down after failover.
+    # HA WAN VIP as local_addrs only for a *public* floating address.
+    # Private WAN VIPs (e.g. 10.61.0.97 behind a modem NAT) break NAT-T:
+    # IKE_SA_INIT works, IKE_AUTH on UDP/4500 never completes. With encap=yes
+    # let charon pick the routed source; the peer already dials DynDNS/public.
     local_addrs_line = ""
     try:
         ha = database.get_ha_config() or {}
         wan_vip = (ha.get("wan_virtual_ip") or "").strip().split("/")[0]
-        if int(ha.get("enabled") or 0) == 1 and wan_vip:
-            ok_a, out_a, _ = run(["ip", "-4", "addr", "show"], timeout=5)
-            held = ok_a and (("inet %s/" % wan_vip) in (out_a or "") or ("inet %s " % wan_vip) in (out_a or ""))
-            if held:
-                local_addrs_line = f"        local_addrs = {wan_vip}\n"
+        use_natt = bool(int(tunnel.get("nat_traversal", 1) or 0))
+        if int(ha.get("enabled") or 0) == 1 and wan_vip and not use_natt:
+            vip_obj = ipaddress.ip_address(wan_vip)
+            if vip_obj.is_global:
+                ok_a, out_a, _ = run(["ip", "-4", "addr", "show"], timeout=5)
+                held = ok_a and (
+                    ("inet %s/" % wan_vip) in (out_a or "")
+                    or ("inet %s " % wan_vip) in (out_a or "")
+                )
+                if held:
+                    local_addrs_line = f"        local_addrs = {wan_vip}\n"
     except Exception:
         local_addrs_line = ""
 
