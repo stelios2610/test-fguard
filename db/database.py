@@ -1129,6 +1129,131 @@ def replace_synced_policy(document):
             (alias.get("id"), alias.get("name"), alias.get("kind"), alias.get("value") or "",
              alias.get("created_at") or datetime.now().isoformat()),
         )
+    conn.execute("DELETE FROM vlans")
+    for vlan in document.get("vlans") or []:
+        conn.execute("""
+            INSERT INTO vlans (id, vlan_id, name, parent_interface, ip_address, netmask, gateway,
+                zone, dhcp_enabled, dhcp_start, dhcp_end, dhcp_gateway, dhcp_dns1, dhcp_dns2,
+                mtu, enabled, description, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            vlan.get("id"), int(vlan.get("vlan_id") or 0), vlan.get("name") or "vlan",
+            vlan.get("parent_interface") or "", vlan.get("ip_address") or "",
+            vlan.get("netmask") or "255.255.255.0", vlan.get("gateway") or "",
+            vlan.get("zone") or "OPTIONAL", int(vlan.get("dhcp_enabled") or 0),
+            vlan.get("dhcp_start") or "", vlan.get("dhcp_end") or "",
+            vlan.get("dhcp_gateway") or "", vlan.get("dhcp_dns1") or "",
+            vlan.get("dhcp_dns2") or "", int(vlan.get("mtu") or 1500),
+            int(vlan.get("enabled") if vlan.get("enabled") is not None else 1),
+            vlan.get("description") or "",
+            vlan.get("created_at") or datetime.now().isoformat(),
+        ))
+    conn.execute("DELETE FROM bov_tunnels")
+    for tunnel in document.get("bov_tunnels") or []:
+        conn.execute("""
+            INSERT INTO bov_tunnels
+                (id, name, type, status, enabled, local_gateway, local_subnets,
+                 remote_gateway, remote_subnets, psk, ike_version, ike_cipher, ike_hash,
+                 ike_dh, ike_lifetime, esp_cipher, esp_hash, esp_lifetime, pfs_group,
+                 dpd_enabled, dpd_interval, dpd_timeout, l2tp_local_ip, l2tp_remote_ip,
+                 ssl_port, ssl_protocol, ssl_cipher, ssl_ca_cert, ssl_cert, ssl_key, ssl_ta_key,
+                 wg_private_key, wg_public_key, wg_peer_pubkey, wg_preshared_key,
+                 wg_port, wg_keepalive, nat_traversal, aggressive_mode,
+                 bytes_in, bytes_out, last_up, description, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """, (
+            tunnel.get("id"), tunnel.get("name") or "tunnel",
+            tunnel.get("type") or "IKEv2", tunnel.get("status") or "Down",
+            int(tunnel.get("enabled") if tunnel.get("enabled") is not None else 1),
+            tunnel.get("local_gateway") or "", tunnel.get("local_subnets") or "",
+            tunnel.get("remote_gateway") or "", tunnel.get("remote_subnets") or "",
+            tunnel.get("psk") or "", tunnel.get("ike_version") or "IKEv2",
+            tunnel.get("ike_cipher") or "AES256", tunnel.get("ike_hash") or "SHA256",
+            tunnel.get("ike_dh") or "DH14", int(tunnel.get("ike_lifetime") or 28800),
+            tunnel.get("esp_cipher") or "AES256", tunnel.get("esp_hash") or "SHA256",
+            int(tunnel.get("esp_lifetime") or 3600), tunnel.get("pfs_group") or "DH14",
+            int(tunnel.get("dpd_enabled") if tunnel.get("dpd_enabled") is not None else 1),
+            int(tunnel.get("dpd_interval") or 30), int(tunnel.get("dpd_timeout") or 120),
+            tunnel.get("l2tp_local_ip") or "", tunnel.get("l2tp_remote_ip") or "",
+            int(tunnel.get("ssl_port") or 1194), tunnel.get("ssl_protocol") or "udp",
+            tunnel.get("ssl_cipher") or "AES-256-GCM", tunnel.get("ssl_ca_cert") or "",
+            tunnel.get("ssl_cert") or "", tunnel.get("ssl_key") or "",
+            tunnel.get("ssl_ta_key") or "", tunnel.get("wg_private_key") or "",
+            tunnel.get("wg_public_key") or "", tunnel.get("wg_peer_pubkey") or "",
+            tunnel.get("wg_preshared_key") or "", int(tunnel.get("wg_port") or 51820),
+            int(tunnel.get("wg_keepalive") or 25),
+            int(tunnel.get("nat_traversal") if tunnel.get("nat_traversal") is not None else 1),
+            int(tunnel.get("aggressive_mode") or 0),
+            int(tunnel.get("bytes_in") or 0), int(tunnel.get("bytes_out") or 0),
+            tunnel.get("last_up") or "", tunnel.get("description") or "",
+            tunnel.get("created_at") or datetime.now().isoformat(),
+        ))
+    ssl_vpn = document.get("ssl_vpn") or {}
+    if ssl_vpn:
+        fields = {
+            "enabled": int(ssl_vpn.get("enabled") or 0),
+            "port": int(ssl_vpn.get("port") or 1194),
+            "protocol": ssl_vpn.get("protocol") or "udp",
+            "interface": ssl_vpn.get("interface") or "",
+            "server_subnet": ssl_vpn.get("server_subnet") or "10.8.0.0",
+            "server_netmask": ssl_vpn.get("server_netmask") or "255.255.255.0",
+            "dns1": ssl_vpn.get("dns1") or "1.1.1.1",
+            "dns2": ssl_vpn.get("dns2") or "8.8.8.8",
+            "cipher": ssl_vpn.get("cipher") or "AES-256-GCM",
+            "auth": ssl_vpn.get("auth") or "SHA256",
+            "tls_version": ssl_vpn.get("tls_version") or "1.2",
+            "redirect_gateway": int(
+                ssl_vpn.get("redirect_gateway") if ssl_vpn.get("redirect_gateway") is not None else 1
+            ),
+            "compress": int(ssl_vpn.get("compress") if ssl_vpn.get("compress") is not None else 1),
+            "pki_dir": ssl_vpn.get("pki_dir") or "",
+            "ca_cert": ssl_vpn.get("ca_cert") or "",
+            "server_cert": ssl_vpn.get("server_cert") or "",
+            "server_key": ssl_vpn.get("server_key") or "",
+            "dh_params": ssl_vpn.get("dh_params") or "",
+            "ta_key": ssl_vpn.get("ta_key") or "",
+            "extra_opts": ssl_vpn.get("extra_opts") or "",
+            "status": ssl_vpn.get("status") or "Stopped",
+            "dns_domain": ssl_vpn.get("dns_domain") or "",
+            "updated_at": ssl_vpn.get("updated_at") or datetime.now().isoformat(),
+        }
+        sets = ", ".join("%s = ?" % key for key in fields)
+        conn.execute(
+            "UPDATE ssl_vpn_config SET %s WHERE id = 1" % sets,
+            list(fields.values()),
+        )
+    conn.execute("DELETE FROM ssl_vpn_routes")
+    for route in document.get("ssl_vpn_routes") or []:
+        conn.execute(
+            "INSERT INTO ssl_vpn_routes (id, network, netmask, description, enabled) VALUES (?, ?, ?, ?, ?)",
+            (
+                route.get("id"), route.get("network") or "", route.get("netmask") or "",
+                route.get("description") or "",
+                int(route.get("enabled") if route.get("enabled") is not None else 1),
+            ),
+        )
+    conn.execute("DELETE FROM vpn_users")
+    for user in document.get("vpn_users") or []:
+        conn.execute("""
+            INSERT INTO vpn_users
+                (id, username, password_hash, full_name, email, group_name, tunnel_ip,
+                 cert_path, key_path, config_path, mfa_secret, mfa_enabled, enabled,
+                 max_connections, bandwidth_limit, allowed_networks, created_at,
+                 last_connected, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            user.get("id"), user.get("username") or "",
+            user.get("password_hash") or "", user.get("full_name") or "",
+            user.get("email") or "", user.get("group_name") or "vpn-users",
+            user.get("tunnel_ip") or "", user.get("cert_path") or "",
+            user.get("key_path") or "", user.get("config_path") or "",
+            user.get("mfa_secret") or "", int(user.get("mfa_enabled") or 0),
+            int(user.get("enabled") if user.get("enabled") is not None else 1),
+            int(user.get("max_connections") or 1), int(user.get("bandwidth_limit") or 0),
+            user.get("allowed_networks") or "",
+            user.get("created_at") or datetime.now().isoformat(),
+            user.get("last_connected") or "", user.get("expires_at") or "",
+        ))
     for key, value in (document.get("settings") or {}).items():
         if key in ("admin_password_hash", "fleet_token"):
             continue
@@ -2096,6 +2221,14 @@ def get_vpn_users():
         "enabled,max_connections,bandwidth_limit,allowed_networks,created_at,"
         "last_connected,expires_at FROM vpn_users ORDER BY username"
     ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_vpn_users_for_ha():
+    """Full VPN user rows for HA policy clone, including password hashes and MFA."""
+    conn = get_connection()
+    rows = conn.execute("SELECT * FROM vpn_users ORDER BY username").fetchall()
     conn.close()
     return [dict(r) for r in rows]
 

@@ -1080,6 +1080,25 @@ def apply_vlans():
     return True, f"VLANs applied: {applied or 'none enabled'}"
 
 
+def release_vlan_addresses():
+    """HA standby: flush VLAN gateway IPs so only the active MASTER owns them."""
+    if not IS_LINUX:
+        return False, "VLAN management is Linux only"
+    released = []
+    for vlan in database.get_vlans():
+        parent = (vlan.get("parent_interface") or "").strip()
+        vid = vlan.get("vlan_id")
+        if not parent or vid is None:
+            continue
+        iface = "%s.%s" % (parent, vid)
+        ok, _, _ = run(["ip", "link", "show", iface])
+        if not ok:
+            continue
+        run(["ip", "addr", "flush", "dev", iface])
+        released.append(iface)
+    return True, "Released VLAN IPs: %s" % (released or "none")
+
+
 def _write_vlan_netplan(vlans, wan_if):
     """Same writer as interface save — must not overwrite VLANs or WAN."""
     _write_netplan(database.get_interfaces())

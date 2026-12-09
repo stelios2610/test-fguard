@@ -93,11 +93,29 @@ def test_reboot_restores_only_what_was_enabled():
 def test_synced_policy_round_trip(fresh_db):
     fresh_db.add_rule("Web", "BLOCK", "IN", local_port="80", schedule="mon 09:00-17:00", in_iface="eth1", out_iface="eth2")
     fresh_db.add_alias("office", "address", "10.1.0.0/24")
+    fresh_db.add_vlan(10, "office", "eth1", ip_address="192.168.10.1", zone="LAN", enabled=1)
+    fresh_db.add_bov_tunnel(
+        "SiteA", "WireGuard", "203.0.113.10", "10.20.0.0/24",
+        wg_private_key="priv", wg_public_key="pub", wg_peer_pubkey="peer",
+        wg_preshared_key="psk", enabled=1,
+    )
+    fresh_db.save_ssl_vpn_config(enabled=1, status="Running", ca_cert="CA", server_cert="CRT", server_key="KEY")
+    fresh_db.add_ssl_vpn_route("10.0.0.0", "255.255.255.0", "lan")
+    fresh_db.add_vpn_user("alice", "hash-alice", full_name="Alice")
     fresh_db.set_setting("admin_password_hash", "keep-me")
     fresh_db.set_setting("ha_full_policy", "1")
     document = sanitize_policy(build_policy(
         fresh_db.get_rules(), fresh_db.get_nat_rules(), fresh_db.list_aliases(), fresh_db.get_all_settings(),
+        vlans=fresh_db.get_vlans(),
+        bov_tunnels=fresh_db.get_bov_tunnels(),
+        ssl_vpn=fresh_db.get_ssl_vpn_config(),
+        ssl_vpn_routes=fresh_db.get_ssl_vpn_routes(),
+        vpn_users=fresh_db.get_vpn_users_for_ha(),
     ))
+    assert document["vlans"][0]["vlan_id"] == 10
+    assert document["bov_tunnels"][0]["wg_private_key"] == "priv"
+    assert document["ssl_vpn"]["ca_cert"] == "CA"
+    assert document["vpn_users"][0]["password_hash"] == "hash-alice"
     fresh_db.set_setting("admin_password_hash", "keep-me")
     fresh_db.replace_synced_policy(document)
     web = next(rule for rule in fresh_db.get_rules() if rule["name"] == "Web")
@@ -105,3 +123,16 @@ def test_synced_policy_round_trip(fresh_db):
     assert web["in_iface"] == "eth1"
     assert fresh_db.alias_map()["office"]["values"] == ["10.1.0.0/24"]
     assert fresh_db.get_setting("admin_password_hash") == "keep-me"
+    vlan = fresh_db.get_vlans()[0]
+    assert vlan["name"] == "office" and vlan["ip_address"] == "192.168.10.1"
+    tunnel = fresh_db.get_bov_tunnels()[0]
+    assert tunnel["name"] == "SiteA" and tunnel["wg_peer_pubkey"] == "peer"
+    assert fresh_db.get_ssl_vpn_config()["status"] == "Running"
+    assert fresh_db.get_ssl_vpn_routes()[0]["network"] == "10.0.0.0"
+    assert fresh_db.get_vpn_users_for_ha()[0]["password_hash"] == "hash-alice"
+
+
+def test_ha_policy_includes_vlan_and_vpn_blocks():
+    document = sanitize_policy(build_policy([], [], [], {"ha_full_policy": "1"}, vlans=[], bov_tunnels=[]))
+    assert "vlans" in document and "bov_tunnels" in document
+    assert "ssl_vpn" in document and "vpn_users" in document

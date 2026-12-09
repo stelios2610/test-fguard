@@ -183,3 +183,18 @@ def test_ssh_trust_and_sync_are_master_only():
     assert "Always persist first" in api or "persist first" in api
     assert "ensure_local_ssh_identity" in api
     assert "trust_warning" in api
+
+
+def test_failover_activates_vlan_and_vpn_on_master_only():
+    with open("core/ha_manager.py", "r", encoding="utf-8") as handle:
+        source = handle.read()
+    assert "activate_failover_services" in source
+    assert "demote_failover_services" in source
+    assert "apply_vlans" in source
+    assert "restore_tunnels_on_boot" in source
+    assert "start_server" in source
+    assert "release_vlan_addresses" in source
+    with open("web/api.py", "r", encoding="utf-8") as handle:
+        api = handle.read()
+    assert "is_active_node" in api
+    assert "demote_failover_services" in api

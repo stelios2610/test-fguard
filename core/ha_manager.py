@@ -170,31 +170,29 @@ logger -t fguard-ha "VRRP transition: $NAME -> $STATE"
 
 case "$STATE" in
     MASTER)
-        # We became master — ensure firewall is running
+        # We became master — firewall, VLANs, and VPNs come up here
         start_firewall
         systemctl start dnsmasq 2>/dev/null
         # Re-apply NAT masquerade
         iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE 2>/dev/null || true
         python3 -c "
 import sys; sys.path.insert(0,'$ROOT')
-from db import database
-from core.bov_manager import pin_ipsec_nat_rules
-pin_ipsec_nat_rules()
-database.add_log('WARN', details='HA: became MASTER')
+from core.ha_manager import activate_failover_services
+activate_failover_services()
 " 2>/dev/null
         ;;
     BACKUP)
         python3 -c "
 import sys; sys.path.insert(0,'$ROOT')
-from db import database
-database.add_log('INFO', details='HA: became BACKUP')
+from core.ha_manager import demote_failover_services
+demote_failover_services()
 " 2>/dev/null
         ;;
     FAULT)
         python3 -c "
 import sys; sys.path.insert(0,'$ROOT')
-from db import database
-database.add_log('WARN', details='HA: entered FAULT state')
+from core.ha_manager import demote_failover_services
+demote_failover_services()
 " 2>/dev/null
         ;;
 esac
@@ -293,6 +291,97 @@ def stop_ha():
     run(["systemctl", "stop", "keepalived"])
     database.add_log("WARN", details="HA keepalived stopped")
     return True, "keepalived stopped"
+
+
+def is_active_node():
+    """True when this box should own VLAN gateway IPs and VPN services.
+
+    HA off → always active. With HA, the node that holds the VIP is active.
+    If keepalived is not running yet, fall back to the configured MASTER role.
+    """
+    cfg = database.get_ha_config() or {}
+    if not cfg.get("enabled"):
+        return True
+    vip = (cfg.get("virtual_ip") or "").strip()
+    if IS_LINUX and vip:
+        ok, out, _ = run(["ip", "addr", "show"])
+        if vip in (out or ""):
+            return True
+        ok_k, out_k, _ = run(["systemctl", "is-active", "keepalived"])
+        if ok_k and (out_k or "").strip() == "active":
+            return False
+    return (cfg.get("role") or "") == "MASTER"
+
+
+def activate_failover_services():
+    """Bring up VLANs and VPNs after this node becomes VRRP MASTER."""
+    from core import bov_manager, network_manager, ssl_vpn
+
+    try:
+        network_manager.apply_vlans()
+    except Exception as exc:
+        database.add_log("WARN", details="HA MASTER VLAN apply failed: %s" % exc)
+
+    try:
+        bov_manager.apply_ipsec_tunnels()
+    except Exception as exc:
+        database.add_log("WARN", details="HA MASTER IPSec apply failed: %s" % exc)
+
+    try:
+        bov_manager.restore_tunnels_on_boot()
+    except Exception as exc:
+        database.add_log("WARN", details="HA MASTER tunnel restore failed: %s" % exc)
+
+    for tunnel in database.get_bov_tunnels():
+        if tunnel.get("type") != "SSL-OpenVPN" or not tunnel.get("enabled", 1):
+            continue
+        try:
+            bov_manager.apply_ssl_site_tunnel(tunnel)
+        except Exception as exc:
+            database.add_log(
+                "WARN",
+                details="HA MASTER SSL site tunnel %s failed: %s" % (tunnel.get("name"), exc),
+            )
+
+    try:
+        cfg = database.get_ssl_vpn_config() or {}
+        wants = int(cfg.get("enabled") or 0) == 1 or (cfg.get("status") or "") == "Running"
+        if wants and (cfg.get("ca_cert") or cfg.get("server_cert")):
+            ssl_vpn.write_auth_script()
+            ssl_vpn.write_server_config()
+            ssl_vpn.start_server()
+    except Exception as exc:
+        database.add_log("WARN", details="HA MASTER SSL VPN start failed: %s" % exc)
+
+    try:
+        bov_manager.pin_ipsec_nat_rules()
+    except Exception:
+        pass
+
+    database.add_log("WARN", details="HA: became MASTER — VLAN/VPN activated")
+
+
+def demote_failover_services():
+    """Standby / FAULT: drop VPN daemons and VLAN IPs so the active MASTER owns them."""
+    from core import bov_manager, network_manager, ssl_vpn
+
+    try:
+        ssl_vpn.stop_server()
+    except Exception:
+        pass
+
+    for tunnel in database.get_bov_tunnels():
+        try:
+            bov_manager.disconnect_tunnel(tunnel)
+        except Exception:
+            pass
+
+    try:
+        network_manager.release_vlan_addresses()
+    except Exception as exc:
+        database.add_log("WARN", details="HA BACKUP VLAN release failed: %s" % exc)
+
+    database.add_log("INFO", details="HA: became BACKUP — VLAN/VPN demoted")
 
 
 def get_ha_status():
