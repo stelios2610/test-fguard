@@ -309,8 +309,10 @@ def test_failover_activates_vlan_and_vpn_on_master_only():
     assert "restore_tunnels_on_boot" in source
     assert "connect_tunnel" in source
     assert "start_server" in source
+    assert "ensure_nat_rules" in source
     assert "release_vlan_addresses" in source
     assert "run_ha_hook" in source
+    assert "network_manager.ensure_nat_rules" in source
     with open("web/api.py", "r", encoding="utf-8") as handle:
         api = handle.read()
     assert "is_active_node" in api

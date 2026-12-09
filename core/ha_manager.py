@@ -434,10 +434,21 @@ def activate_failover_services():
     except Exception:
         pass
 
+    # Mail / DNAT / PAT must land on the node that now holds the WAN VIP.
+    try:
+        from core import rules_engine
+        rules_engine.sync_all_rules()
+    except Exception as exc:
+        database.add_log("WARN", details="HA MASTER firewall sync failed: %s" % exc)
+    try:
+        network_manager.ensure_nat_rules()
+    except Exception as exc:
+        database.add_log("WARN", details="HA MASTER NAT ensure failed: %s" % exc)
+
     tunnels = database.get_bov_tunnels()
     database.add_log(
         "WARN",
-        details="HA: became MASTER — VLAN/VPN activated (%d tunnels)" % len(tunnels),
+        details="HA: became MASTER — VLAN/VPN/NAT activated (%d tunnels)" % len(tunnels),
     )
 
 
@@ -1098,9 +1109,9 @@ def ssh_reload_command(peer_ip):
         "[ -d /opt/aegisguard ] && [ ! -d /opt/fguard ] && ROOT=/opt/aegisguard; "
         "cd \"$ROOT\" && "
         "python3 -c \"from core.parity import import_policy_on_backup; "
-        "from core import rules_engine; "
+        "from core import rules_engine, network_manager; "
         "ok=import_policy_on_backup(); "
-        "rules_engine.sync_all_rules() if ok else None\"; "
+        "(rules_engine.sync_all_rules(), network_manager.ensure_nat_rules()) if ok else None\"; "
         "systemctl reload aegisguard 2>/dev/null || "
         "systemctl reload fguard 2>/dev/null || "
         "systemctl restart aegisguard 2>/dev/null || "
