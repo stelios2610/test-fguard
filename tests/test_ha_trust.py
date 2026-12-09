@@ -147,6 +147,10 @@ def test_ha_enables_root_key_login_for_sync():
         install = handle.read()
     assert "PermitRootLogin prohibit-password" in install
     assert "PermitRootLogin no" not in install
+    with open("build/post-update.sh", "r", encoding="utf-8") as handle:
+        post = handle.read()
+    assert "zz-fguard-ha.conf" in post
+    assert "PermitRootLogin prohibit-password" in post
 
 
 def test_ssh_trust_and_sync_are_master_only():
