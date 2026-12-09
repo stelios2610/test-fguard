@@ -1,13 +1,13 @@
 {
   "changelog": [
-    "SSL VPN: restore tun FORWARD/NAT/push-routes after firewall sync so clients connect and actually reach LAN/internet.",
-    "HA WAN VIP refresh no longer runs a full firewall sync that blackholed SSL client traffic.",
+    "OTA: use test-fguard CDN + newest mirror wins so Check Update is not stuck on dead AegisGuard jsDelivr 1.0.87.",
+    "SSL VPN: restore tun FORWARD/NAT/push-routes after firewall sync (connect AND reach LAN/internet).",
+    "HA WAN VIP refresh no longer full-sync blackholes SSL client traffic.",
     "Failover WAN VIP hold on BACKUP; Sync rewrites keepalived AEGIS_HA_WAN.",
-    "Complete HA WAN VIP + SSL multihome + DNAT. Standalone unchanged when HA is off.",
-    "OTA prefers GitHub raw / Fastly over stuck cdn.jsdelivr."
+    "Standalone unchanged when HA is off."
   ],
   "date": "2026-12-09",
-  "sha256": "2c367a9b9aa04fa672737a7dd7de3aaedadeb7fdc3a55d0e9a14a1d7afff0c86",
-  "url": "https://fastly.jsdelivr.net/gh/stelios2610/AegisGuard@main/fguard-1.0.91.zip",
-  "version": "1.0.91"
+  "sha256": "20d8758d66c0fefea2aabbc5bb9430479e56c127553acbf9ae2a2f9d9dd21652",
+  "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.92.zip",
+  "version": "1.0.92"
 }
