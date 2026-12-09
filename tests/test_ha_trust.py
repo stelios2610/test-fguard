@@ -159,3 +159,6 @@ def test_ssh_trust_and_sync_are_master_only():
     assert 'data["sync_enabled"] = 0' in api
     assert 'data["peer_hostkey"] = ""' in api
     assert "SSH trust is set only from the MASTER" in api
+    assert "Always persist first" in api or "persist first" in api
+    assert "ensure_local_ssh_identity" in api
+    assert "trust_warning" in api
