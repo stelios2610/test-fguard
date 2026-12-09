@@ -18,13 +18,15 @@ LOCAL_VERSION_FILE = os.path.join(BASE_DIR, "version.json")
 UPDATES_DIR = os.path.join(BASE_DIR, "updates")
 PENDING_DIR = os.path.join(UPDATES_DIR, "pending")
 
-# jsDelivr first — GitHub raw CDN can serve stale version.json for a long time.
-# Raw mirrors stay as fallback. UPDATE-FGUARD path is case-sensitive.
+# AegisGuard jsDelivr is the source of truth. Raw GitHub can lag for many minutes
+# and briefly advertise an older push (e.g. 1.0.92) after we republish 1.0.90 —
+# never let a stale higher raw version override CDN. Other mirrors are fallback
+# only when the primary CDN fetch fails. UPDATE-FGUARD path is case-sensitive.
 UPDATE_REPO_CANDIDATES = (
     "https://cdn.jsdelivr.net/gh/stelios2610/AegisGuard@main",
-    "https://cdn.jsdelivr.net/gh/stelios2610/UPDATE-FGUARD@main",
+    "https://cdn.jsdelivr.net/gh/stelios2610/Updates-FGUARD@main",
     "https://raw.githubusercontent.com/stelios2610/AegisGuard/main",
-    "https://raw.githubusercontent.com/stelios2610/UPDATE-FGUARD/main",
+    "https://raw.githubusercontent.com/stelios2610/Updates-FGUARD/main",
 )
 UPDATE_REPO_RAW = UPDATE_REPO_CANDIDATES[0]
 VERSION_URL = f"{UPDATE_REPO_RAW}/version.json"
@@ -92,11 +94,12 @@ def _fetch(url):
 def fetch_trusted_manifest():
     """Download version.json and version.json.sig. Refuse an unsigned manifest.
 
-    Checks every mirror and keeps the newest trusted manifest. A stale CDN
-    (old version.json that still verifies) must not hide a newer raw mirror.
+    Primary CDN (AegisGuard@main) wins when it verifies. Fallback mirrors are
+    only used if primary fails — raw/GitHub can stay stale after a republish.
     """
     errors = []
-    best = None  # (version_tuple, trusted, document, signature)
+    primary = UPDATE_REPO_CANDIDATES[0]
+    fallback_best = None  # (version_tuple, trusted, document, signature)
     for base in UPDATE_REPO_CANDIDATES:
         version_url = base + "/version.json"
         signature_url = version_url + ".sig"
@@ -111,12 +114,14 @@ def fetch_trusted_manifest():
             signature = parse_signature(signature_bytes)
             trusted = manifest_trusted(document, signature)
             ver = _version_tuple(trusted.get("version", "0.0.0"))
-            if best is None or ver > best[0]:
-                best = (ver, trusted, document, signature)
+            if base == primary:
+                return trusted, document, signature
+            if fallback_best is None or ver > fallback_best[0]:
+                fallback_best = (ver, trusted, document, signature)
         except Exception as exc:
             errors.append("%s: %s" % (base.rsplit("/", 2)[-2], exc))
-    if best:
-        return best[1], best[2], best[3]
+    if fallback_best:
+        return fallback_best[1], fallback_best[2], fallback_best[3]
     raise RuntimeError("update check failed (%s)" % "; ".join(errors))
 
 

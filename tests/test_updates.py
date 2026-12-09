@@ -162,35 +162,70 @@ def test_signature_file_round_trip(tmp_path):
     assert os.path.isdir(tmp_path)
 
 
-def test_fetch_trusted_manifest_keeps_newest_mirror(monkeypatch, tmp_path):
+def test_fetch_trusted_manifest_prefers_primary_mirror(monkeypatch, tmp_path):
     from core import updater, update_trust
     from core.update_trust import canonical_manifest
 
     private, public = openssl_keypair(str(tmp_path))
     monkeypatch.setattr(updater, "UPDATE_REPO_CANDIDATES", (
-        "https://mirror-old.example",
-        "https://mirror-new.example",
+        "https://mirror-primary.example",
+        "https://mirror-stale.example",
     ))
     monkeypatch.setattr(update_trust, "PUBLIC_KEY_PEM", public)
 
     manifests = {
-        "https://mirror-old.example/version.json": {
-            "version": "1.0.81",
+        "https://mirror-primary.example/version.json": {
+            "version": "1.0.90",
             "date": "2026-12-09",
-            "changelog": [],
+            "changelog": ["cdn"],
+            "url": "https://example.com/new.zip",
+            "sha256": "cd" * 32,
+        },
+        "https://mirror-stale.example/version.json": {
+            "version": "1.0.92",
+            "date": "2026-12-09",
+            "changelog": ["stale raw"],
             "url": "https://example.com/old.zip",
             "sha256": "ab" * 32,
         },
-        "https://mirror-new.example/version.json": {
+    }
+
+    def fake_fetch(url):
+        if url.endswith(".sig"):
+            base = url[:-4]
+            payload = canonical_manifest(manifests[base])
+            return base64.b64encode(openssl_sign(private, payload)) + b"\n"
+        return canonical_manifest(manifests[url])
+
+    monkeypatch.setattr(updater, "_fetch", fake_fetch)
+    trusted, _document, _sig = updater.fetch_trusted_manifest()
+    assert trusted["version"] == "1.0.90"
+
+
+def test_fetch_trusted_manifest_falls_back_when_primary_fails(monkeypatch, tmp_path):
+    from core import updater, update_trust
+    from core.update_trust import canonical_manifest
+
+    private, public = openssl_keypair(str(tmp_path))
+    monkeypatch.setattr(updater, "UPDATE_REPO_CANDIDATES", (
+        "https://mirror-primary.example",
+        "https://mirror-fallback.example",
+    ))
+    monkeypatch.setattr(update_trust, "PUBLIC_KEY_PEM", public)
+
+    manifests = {
+        "https://mirror-fallback.example/version.json": {
             "version": "1.0.90",
             "date": "2026-12-09",
-            "changelog": ["newest"],
+            "changelog": ["fallback"],
             "url": "https://example.com/new.zip",
             "sha256": "cd" * 32,
         },
     }
 
     def fake_fetch(url):
+        if "mirror-primary" in url:
+            raise RuntimeError("cdn down")
         if url.endswith(".sig"):
             base = url[:-4]
             payload = canonical_manifest(manifests[base])
