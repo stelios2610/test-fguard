@@ -1,5 +1,5 @@
 """Reputation Enabled Defense (RED) + IP Geolocation + Anti-DDoS.
-WatchGuard RED equivalent using open-source threat intel feeds."""
+Uses open-source threat intel feeds."""
 import os
 import threading
 import time

@@ -1,4 +1,4 @@
-"""Multi-Factor Authentication - TOTP (WatchGuard AuthPoint equivalent).
+"""Multi-Factor Authentication - TOTP.
 Compatible with Google Authenticator, Authy, etc."""
 import os
 import time

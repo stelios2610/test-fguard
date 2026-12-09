@@ -1,4 +1,4 @@
-"""Gateway AntiVirus - ClamAV integration (WatchGuard GAV equivalent)."""
+"""Gateway AntiVirus - ClamAV integration."""
 import os
 import subprocess
 import threading

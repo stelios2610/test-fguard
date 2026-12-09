@@ -1,4 +1,4 @@
-/* WatchGuard-inspired dark theme */
+/* FGUARD dark theme */
 
 QMainWindow, QWidget {
     background-color: #1e2329;
