@@ -333,6 +333,8 @@ def test_failover_activates_vlan_and_vpn_on_master_only():
     assert "multihome" in ssl
     assert "ensure_wan_input_allow" in ssl
     assert "refresh_for_wan_vip" in ssl
+    assert "ensure_ssl_vpn_datapath" in ssl
+    assert "sync_all_rules()" not in ssl.split("def refresh_for_wan_vip")[1].split("def start_server")[0]
     with open("web/api.py", "r", encoding="utf-8") as handle:
         api = handle.read()
     assert "is_active_node" in api

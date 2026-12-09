@@ -575,6 +575,12 @@ def activate_failover_services():
         network_manager.ensure_nat_rules()
     except Exception as exc:
         database.add_log("WARN", details="HA MASTER NAT ensure failed: %s" % exc)
+    # sync_all_rules already restores SSL datapath; call again in case SSL
+    # started just above and status was not Running yet during sync.
+    try:
+        ssl_vpn.ensure_ssl_vpn_datapath()
+    except Exception as exc:
+        database.add_log("WARN", details="HA MASTER SSL datapath failed: %s" % exc)
 
     tunnels = database.get_bov_tunnels()
     database.add_log(
