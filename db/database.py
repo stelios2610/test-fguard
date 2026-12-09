@@ -585,6 +585,15 @@ def initialize():
         c.execute("ALTER TABLE ha_config ADD COLUMN peer_hostkey TEXT DEFAULT ''")
     except Exception:
         pass
+    for _ha_col, _ha_def in (
+        ("wan_interface", "TEXT DEFAULT ''"),
+        ("wan_virtual_ip", "TEXT DEFAULT ''"),
+        ("wan_virtual_ip_mask", "INTEGER DEFAULT 24"),
+    ):
+        try:
+            c.execute(f"ALTER TABLE ha_config ADD COLUMN {_ha_col} {_ha_def}")
+        except Exception:
+            pass
 
     c.execute("""
         CREATE TABLE IF NOT EXISTS fleet_nodes (
@@ -2443,6 +2452,7 @@ def delete_fleet_node(node_id):
 
 def save_ha_config(**kwargs):
     allowed = {"enabled","role","interface","virtual_ip","virtual_ip_mask",
+               "wan_interface","wan_virtual_ip","wan_virtual_ip_mask",
                "router_id","priority","advert_interval","auth_pass","peer_ip",
                "peer_hostkey","preempt","sync_enabled","sync_peer","sync_interval"}
     fields = {k: v for k, v in kwargs.items() if k in allowed}

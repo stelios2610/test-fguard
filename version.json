@@ -1,8 +1,9 @@
 {
-  "version": "1.0.83",
+  "version": "1.0.84",
   "date": "2026-12-09",
   "product": "FGUARD",
   "changelog": [
+    "HA can float a WAN Virtual IP for inbound VPN and ISP port forwards after failover.",
     "HA failover no longer runs netplan apply \u2014 that removed the node LAN IP and left only the VIP.",
     "OTA check uses jsDelivr first so new versions appear even when GitHub raw CDN is stale.",
     "Fix OTA check URL: UPDATE-FGUARD raw path is case-sensitive, so the update list works again.",

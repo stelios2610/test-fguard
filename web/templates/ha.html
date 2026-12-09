@@ -21,9 +21,14 @@
           <div id="st-role" style="font-size:22px;font-weight:700;color:var(--accent)">—</div>
         </div>
         <div style="text-align:center">
-          <div class="text-muted" style="font-size:11px;margin-bottom:4px">VIRTUAL IP</div>
+          <div class="text-muted" style="font-size:11px;margin-bottom:4px">LAN VIP</div>
           <div id="st-vip" style="font-size:16px;font-weight:600;font-family:monospace">—</div>
           <div id="st-vip-held" class="text-muted" style="font-size:11px"></div>
+        </div>
+        <div style="text-align:center">
+          <div class="text-muted" style="font-size:11px;margin-bottom:4px">WAN VIP</div>
+          <div id="st-wan-vip" style="font-size:16px;font-weight:600;font-family:monospace">—</div>
+          <div id="st-wan-vip-held" class="text-muted" style="font-size:11px"></div>
         </div>
         <div style="text-align:center">
           <div class="text-muted" style="font-size:11px;margin-bottom:4px">KEEPALIVED</div>
@@ -36,7 +41,7 @@
         </div>
       </div>
     </div>
-    <p class="text-muted">Policy clone: the backup keeps its own role, password, and license, and receives the master’s rules, NAT, groups, traffic policy, VLANs, and VPN (SSL / WireGuard / site-to-site). VLAN IPs and VPN services start only when a node becomes MASTER. Only the MASTER sets up SSH trust and pushes policy. Apply/Start on MASTER turns full policy sync on and pushes once to the peer. Clients should use the Virtual IP only.</p>
+    <p class="text-muted">Policy clone: the backup keeps its own role, password, and license, and receives the master’s rules, NAT, groups, traffic policy, VLANs, and VPN (SSL / WireGuard / site-to-site). VLAN IPs and VPN services start only when a node becomes MASTER. Optional WAN Virtual IP floats on the WAN NIC so ISP port forwards and inbound VPN keep the same endpoint after failover. Only the MASTER sets up SSH trust and pushes policy. LAN clients use the LAN VIP; internet VPN uses the WAN VIP.</p>
     <div style="display:flex;gap:16px;flex-wrap:wrap;margin:10px 0 12px">
       <div>
         <div class="text-muted" style="font-size:11px">POLICY CLONE</div>
@@ -75,19 +80,35 @@
         </select>
       </div>
       <div class="form-group">
-        <label class="form-label">VIP / VRRP Interface (LAN)</label>
+        <label class="form-label">LAN VRRP Interface</label>
         <input class="form-control font-mono" id="ha-iface" value="{{ ha.interface or 'eth1' }}">
-        <div class="text-muted" style="font-size:11px">Use the LAN NIC that should hold the Virtual IP (e.g. eth1). Not the dedicated HA cable.</div>
+        <div class="text-muted" style="font-size:11px">LAN NIC that holds the LAN Virtual IP (e.g. eth1).</div>
       </div>
     </div>
     <div class="form-row">
       <div class="form-group">
-        <label class="form-label">Virtual IP *</label>
+        <label class="form-label">LAN Virtual IP *</label>
         <input class="form-control font-mono" id="ha-vip" value="{{ ha.virtual_ip or '' }}" placeholder="e.g. 10.0.0.254">
       </div>
       <div class="form-group">
-        <label class="form-label">VIP Prefix</label>
+        <label class="form-label">LAN VIP Prefix</label>
         <input class="form-control" id="ha-vip-mask" type="number" min="1" max="32" value="{{ ha.virtual_ip_mask or 24 }}">
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="form-group">
+        <label class="form-label">WAN VRRP Interface</label>
+        <input class="form-control font-mono" id="ha-wan-iface" value="{{ ha.wan_interface or '' }}" placeholder="e.g. eth0">
+        <div class="text-muted" style="font-size:11px">Optional. WAN NIC for inbound VPN / ISP port forwards.</div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">WAN Virtual IP</label>
+        <input class="form-control font-mono" id="ha-wan-vip" value="{{ ha.wan_virtual_ip or '' }}" placeholder="e.g. 192.168.1.254">
+        <div class="text-muted" style="font-size:11px">Optional floating WAN IP. Same subnet as the ISP router; unused by either node.</div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">WAN VIP Prefix</label>
+        <input class="form-control" id="ha-wan-vip-mask" type="number" min="1" max="32" value="{{ ha.wan_virtual_ip_mask or 24 }}">
       </div>
     </div>
     <div class="form-row">
@@ -212,6 +233,15 @@ async function refreshStatus() {
   document.getElementById('st-vip').textContent = cfg.virtual_ip || '—';
   document.getElementById('st-vip-held').textContent = s.virtual_ip_held ? '● Holding VIP' : '○ Not holding VIP';
   document.getElementById('st-vip-held').style.color = s.virtual_ip_held ? 'var(--success)' : 'var(--text-muted)';
+  document.getElementById('st-wan-vip').textContent = cfg.wan_virtual_ip || '—';
+  const wanHeld = document.getElementById('st-wan-vip-held');
+  if (cfg.wan_virtual_ip) {
+    wanHeld.textContent = s.wan_virtual_ip_held ? '● Holding VIP' : '○ Not holding VIP';
+    wanHeld.style.color = s.wan_virtual_ip_held ? 'var(--success)' : 'var(--text-muted)';
+  } else {
+    wanHeld.textContent = 'Not set';
+    wanHeld.style.color = 'var(--text-muted)';
+  }
 
   const kpBadge = document.getElementById('st-kp');
   kpBadge.textContent = s.keepalived_active ? 'Running' : 'Stopped';
@@ -243,6 +273,9 @@ async function saveHAConfig() {
     interface: document.getElementById('ha-iface').value.trim(),
     virtual_ip: document.getElementById('ha-vip').value.trim(),
     virtual_ip_mask: parseInt(document.getElementById('ha-vip-mask').value) || 24,
+    wan_interface: document.getElementById('ha-wan-iface').value.trim(),
+    wan_virtual_ip: document.getElementById('ha-wan-vip').value.trim(),
+    wan_virtual_ip_mask: parseInt(document.getElementById('ha-wan-vip-mask').value) || 24,
     router_id: parseInt(document.getElementById('ha-rid').value) || 51,
     priority: parseInt(document.getElementById('ha-priority').value) || 100,
     advert_interval: parseFloat(document.getElementById('ha-advert').value) || 1,
