@@ -274,3 +274,14 @@ rm -f /etc/ssh/sshd_config.d/99-fguard-ha.conf /etc/ssh/sshd_config.d/zz-fguard-
 sshd -t 2>/dev/null || true
 systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true
 
+# ── v1.0.80: Rewrite HA notify so failover activates VLAN/VPN without re-Apply ─
+# Each node keeps its own /etc/keepalived/fguard-notify.sh. OTA alone used to leave
+# the old script in place, so BACKUP never started VPN after taking the VIP.
+if [ -x "${BASE_DIR}/venv/bin/python" ]; then
+    ( cd "${BASE_DIR}" && "${BASE_DIR}/venv/bin/python" -c "from core.ha_manager import ensure_notify_script; ensure_notify_script()" ) \
+        2>&1 | systemd-cat -t fguard || true
+elif command -v python3 >/dev/null 2>&1; then
+    ( cd "${BASE_DIR}" && python3 -c "from core.ha_manager import ensure_notify_script; ensure_notify_script()" ) \
+        2>&1 | systemd-cat -t fguard || true
+fi
+

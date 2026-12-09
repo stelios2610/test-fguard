@@ -85,11 +85,15 @@ if _IS_LINUX:
     except Exception:
         pass
 
-# Re-apply BOV tunnels after power outage / restart — only on the active HA node
+# Keep HA notify current after OTA, then restore VPN only on the active node.
 if _IS_LINUX:
     try:
+        ha_manager.ensure_notify_script()
+    except Exception:
+        pass
+    try:
         if ha_manager.is_active_node():
-            bov_manager.restore_tunnels_on_boot()
+            ha_manager.activate_failover_services()
             bov_manager.refresh_live_status()
         else:
             ha_manager.demote_failover_services()
