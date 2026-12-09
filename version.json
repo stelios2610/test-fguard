@@ -1,11 +1,13 @@
 {
-  "version": "1.0.85",
+  "version": "1.0.86",
   "date": "2026-12-09",
   "product": "FGUARD",
   "changelog": [
+    "BACKUP HA Save keeps WAN VIP in the local database; missing wan_* columns are added on save.",
+    "HA policy clone pushes shared LAN/WAN VIP and auth settings to BACKUP without changing role or priority.",
     "OTA check picks the newest trusted mirror so a stale jsDelivr cache cannot hide a newer update.",
     "HA can float a WAN Virtual IP for inbound VPN and ISP port forwards after failover.",
-    "HA failover no longer runs netplan apply \u2014 that removed the node LAN IP and left only the VIP.",
+    "HA failover no longer runs netplan apply — that removed the node LAN IP and left only the VIP.",
     "OTA check uses jsDelivr first so new versions appear even when GitHub raw CDN is stale.",
     "Fix OTA check URL: UPDATE-FGUARD raw path is case-sensitive, so the update list works again.",
     "HA notify is rewritten on OTA so BACKUP failover starts VLAN/VPN without re-Apply; activate forces every enabled tunnel and SSL VPN up.",

@@ -58,6 +58,10 @@ def write_keepalived_config():
     wan_iface   = (cfg.get("wan_interface") or "").strip()
     wan_vip     = (cfg.get("wan_virtual_ip") or "").strip()
     wan_mask    = int(cfg.get("wan_virtual_ip_mask") or 24)
+    if wan_vip and not wan_iface:
+        wan_iface = (database.get_setting("wan_interface", "") or "").strip()
+        if wan_iface:
+            database.save_ha_config(wan_interface=wan_iface)
     router_id   = int(cfg.get("router_id", 51) or 51)
     priority    = cfg.get("priority", 100)
     advert      = cfg.get("advert_interval", 1)

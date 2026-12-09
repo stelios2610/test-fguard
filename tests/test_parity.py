@@ -136,3 +136,21 @@ def test_ha_policy_includes_vlan_and_vpn_blocks():
     document = sanitize_policy(build_policy([], [], [], {"ha_full_policy": "1"}, vlans=[], bov_tunnels=[]))
     assert "vlans" in document and "bov_tunnels" in document
     assert "ssl_vpn" in document and "vpn_users" in document
+    assert "ha_shared" in document
+
+
+def test_ha_shared_sanitizes_only_known_keys():
+    document = sanitize_policy(build_policy(
+        [], [], [], {"ha_full_policy": "1"},
+        ha_shared={
+            "wan_virtual_ip": " 192.168.1.254 ",
+            "wan_interface": "eth0",
+            "role": "MASTER",
+            "priority": 100,
+            "bogus": "x",
+        },
+    ))
+    assert document["ha_shared"]["wan_virtual_ip"] == "192.168.1.254"
+    assert "role" not in document["ha_shared"]
+    assert "priority" not in document["ha_shared"]
+    assert "bogus" not in document["ha_shared"]

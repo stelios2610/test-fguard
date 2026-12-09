@@ -104,7 +104,7 @@
       <div class="form-group">
         <label class="form-label">WAN Virtual IP</label>
         <input class="form-control font-mono" id="ha-wan-vip" value="{{ ha.wan_virtual_ip or '' }}" placeholder="e.g. 192.168.1.254">
-        <div class="text-muted" style="font-size:11px">Optional floating WAN IP. Same subnet as the ISP router; unused by either node.</div>
+        <div class="text-muted" style="font-size:11px">Same value on MASTER and BACKUP. Prefer Save on MASTER then Sync — BACKUP also stores it locally.</div>
       </div>
       <div class="form-group">
         <label class="form-label">WAN VIP Prefix</label>
@@ -291,7 +291,16 @@ async function saveHAConfig() {
   try {
     const r = await POST('/api/ha/config', data);
     if (r.peer_hostkey) document.getElementById('ha-hostkey').value = r.peer_hostkey;
+    if (r.wan_interface !== undefined) document.getElementById('ha-wan-iface').value = r.wan_interface || '';
+    if (r.wan_virtual_ip !== undefined) document.getElementById('ha-wan-vip').value = r.wan_virtual_ip || '';
+    if (r.wan_virtual_ip_mask !== undefined) document.getElementById('ha-wan-vip-mask').value = r.wan_virtual_ip_mask || 24;
+    if (r.virtual_ip) document.getElementById('ha-vip').value = r.virtual_ip;
+    if (data.role === 'BACKUP' && !(r.wan_virtual_ip || '').trim() && (data.wan_virtual_ip || '').trim()) {
+      toast('WAN VIP was not stored. Update this node to 1.0.86+ and Save again.', 'error');
+      return;
+    }
     toast(r.message || 'HA configuration saved', 'success');
+    refreshStatus();
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
 

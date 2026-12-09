@@ -193,6 +193,7 @@ def test_wan_vip_writes_second_vrrp_instance(tmp_path, monkeypatch):
     monkeypatch.setattr(ha_manager, "CHECK_SCRIPT", str(tmp_path / "check.sh"))
     monkeypatch.setattr(ha_manager, "NOTIFY_SCRIPT", str(tmp_path / "notify.sh"))
     monkeypatch.setattr(ha_manager, "IS_LINUX", True)
+    monkeypatch.setattr(ha_manager.database, "get_setting", lambda *a, **k: "")
     monkeypatch.setattr(
         ha_manager.database,
         "get_ha_config",
@@ -222,12 +223,61 @@ def test_wan_vip_writes_second_vrrp_instance(tmp_path, monkeypatch):
     assert text.count('notify "') == 1
 
 
+def test_backup_wan_vip_persists_in_ha_config(fresh_db):
+    fresh_db.save_ha_config(
+        role="BACKUP",
+        priority=90,
+        wan_interface="eth0",
+        wan_virtual_ip="192.168.1.254",
+        wan_virtual_ip_mask=24,
+        virtual_ip="10.16.0.254",
+        auth_pass="secret12",
+        enabled=1,
+    )
+    cfg = fresh_db.get_ha_config()
+    assert cfg["role"] == "BACKUP"
+    assert cfg["wan_virtual_ip"] == "192.168.1.254"
+    assert cfg["wan_interface"] == "eth0"
+    assert cfg["wan_virtual_ip_mask"] == 24
+
+
+def test_ha_shared_policy_applies_wan_vip_without_changing_role(fresh_db):
+    from core.parity import build_policy, sanitize_policy
+
+    fresh_db.save_ha_config(role="BACKUP", priority=90, virtual_ip="10.0.0.1", auth_pass="old")
+    document = sanitize_policy(build_policy(
+        [], [], [], {"ha_full_policy": "1"},
+        ha_shared={
+            "interface": "eth1",
+            "virtual_ip": "10.16.0.254",
+            "virtual_ip_mask": 24,
+            "wan_interface": "eth0",
+            "wan_virtual_ip": "192.168.1.254",
+            "wan_virtual_ip_mask": 24,
+            "router_id": 51,
+            "advert_interval": 1,
+            "auth_pass": "secret12",
+            "preempt": 1,
+        },
+    ))
+    assert document["ha_shared"]["wan_virtual_ip"] == "192.168.1.254"
+    fresh_db.replace_synced_policy(document)
+    cfg = fresh_db.get_ha_config()
+    assert cfg["role"] == "BACKUP"
+    assert cfg["priority"] == 90
+    assert cfg["wan_virtual_ip"] == "192.168.1.254"
+    assert cfg["wan_interface"] == "eth0"
+    assert cfg["virtual_ip"] == "10.16.0.254"
+    assert cfg["auth_pass"] == "secret12"
+
+
 def test_wan_vip_requires_wan_interface(tmp_path, monkeypatch):
     from core import ha_manager
 
     monkeypatch.setattr(ha_manager, "KEEPALIVED_CONF", str(tmp_path / "keepalived.conf"))
     monkeypatch.setattr(ha_manager, "CHECK_SCRIPT", str(tmp_path / "check.sh"))
     monkeypatch.setattr(ha_manager, "NOTIFY_SCRIPT", str(tmp_path / "notify.sh"))
+    monkeypatch.setattr(ha_manager.database, "get_setting", lambda *a, **k: "")
     monkeypatch.setattr(
         ha_manager.database,
         "get_ha_config",
