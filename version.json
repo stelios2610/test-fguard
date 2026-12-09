@@ -8,11 +8,11 @@
     "WAN opens configured SSL/WireGuard listen ports; status warns if WAN VIP missing from keepalived.",
     "HA failover no longer strips the node LAN IP via netplan apply.",
     "HA policy clone includes VLAN/VPN; firewall.db role and license stay local.",
-    "OTA picks the newest trusted mirror; UPDATE-FGUARD URL casing fixed.",
+    "OTA uses AegisGuard CDN as source of truth so stale raw mirrors cannot hide 1.0.90.",
     "HA SSH trust is MASTER-only; notify activates VLAN/VPN on failover."
   ],
   "date": "2026-12-09",
-  "sha256": "ce163cbeaa7fa3b7b1428e3f5be28198483020c2d688599f1231c5bf712ee51b",
+  "sha256": "83e16c9c3298e19b5e8a60f16997ec90f8a5fa5dd3d82a817480764e30edbb53",
   "url": "https://cdn.jsdelivr.net/gh/stelios2610/AegisGuard@main/fguard-1.0.90.zip",
   "version": "1.0.90"
 }
