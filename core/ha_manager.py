@@ -386,17 +386,24 @@ def reload_keepalived_config():
     return True, "keepalived reloaded"
 
 
-def ensure_wan_vip_on_active():
-    """After becoming MASTER, make sure the WAN VIP is configured and present.
+def _addr_held(ip):
+    if not ip:
+        return False
+    ok, out, _ = run(["ip", "-4", "addr", "show"], timeout=5)
+    return ok and (("inet %s/" % ip) in (out or "") or ("inet %s " % ip) in (out or ""))
 
-    BACKUP often had LAN VRRP only — Sync wrote wan_virtual_ip into the DB but
-    keepalived.conf was never regenerated, so failover held LAN VIP and left
-    WAN VIP Not holding (inbound VPN/mail via ISP forward died).
+
+def ensure_wan_vip_on_active():
+    """After becoming MASTER, make sure the WAN VIP is present on this node.
+
+    Never reload/restart keepalived here — that re-enters BACKUP(init) mid
+    promote, demotes SSL/S2S, and matches the "SSL comes up then LAN dies" bug.
+    If VRRP has not placed the WAN VIP yet, pin it with ip addr add.
     """
     if not IS_LINUX:
         return False, "not linux"
     cfg = database.get_ha_config() or {}
-    wan_vip = (cfg.get("wan_virtual_ip") or "").strip()
+    wan_vip = (cfg.get("wan_virtual_ip") or "").strip().split("/")[0]
     if not wan_vip:
         return True, "no wan vip"
     wan_iface = _resolve_wan_iface(cfg)
@@ -404,34 +411,38 @@ def ensure_wan_vip_on_active():
         return False, "WAN interface unknown for WAN VIP"
     if not (cfg.get("wan_interface") or "").strip():
         database.save_ha_config(wan_interface=wan_iface)
-    ok, msg = reload_keepalived_config()
-    if not ok:
-        database.add_log("WARN", details="HA WAN VIP keepalived reload: %s" % msg)
-    # Give VRRP a moment to place the address.
-    for _ in range(8):
-        ok_a, out_a, _ = run(["ip", "addr", "show"])
-        if wan_vip in (out_a or ""):
+
+    if _addr_held(wan_vip):
+        return True, "wan vip held"
+
+    # Wait briefly for the WAN VRRP instance (no daemon reload).
+    for _ in range(10):
+        if _addr_held(wan_vip):
             return True, "wan vip held"
-        time.sleep(0.4)
-    # Last resort: we already own the LAN VIP / became MASTER — pin WAN VIP
-    # so ISP forwards keep working even if the WAN VRRP instance was missing.
-    lan_vip = (cfg.get("virtual_ip") or "").strip()
-    ok_a, out_a, _ = run(["ip", "addr", "show"])
-    addrs = out_a or ""
-    # Only force-pin WAN VIP when this node already owns the LAN VIP (active).
-    if lan_vip and lan_vip not in addrs:
+        time.sleep(0.3)
+
+    lan_vip = (cfg.get("virtual_ip") or "").strip().split("/")[0]
+    if lan_vip and not _addr_held(lan_vip):
         return False, "not active for wan vip"
+
+    # Keep conf on disk in sync for the next boot, but do not reload now.
+    try:
+        write_keepalived_config()
+    except Exception:
+        pass
+
     wan_mask = int(cfg.get("wan_virtual_ip_mask") or 24)
     run(["ip", "addr", "add", "%s/%s" % (wan_vip, wan_mask), "dev", wan_iface], timeout=10)
     run([
         "bash", "-lc",
         "command -v arping >/dev/null && arping -c 2 -A -I %s %s || true" % (wan_iface, wan_vip),
     ], timeout=10)
-    ok_a, out_a, _ = run(["ip", "addr", "show"])
-    if wan_vip in (out_a or ""):
-        database.add_log(
+    if _addr_held(wan_vip):
+        _ha_log(
             "WARN",
-            details="HA: forced WAN VIP %s on %s after failover" % (wan_vip, wan_iface),
+            "HA: pinned WAN VIP %s on %s after failover (no keepalived reload)" % (
+                wan_vip, wan_iface,
+            ),
         )
         return True, "wan vip forced"
     return False, "wan vip still missing"
@@ -576,84 +587,104 @@ def activate_failover_services():
     """Bring up VLANs and VPNs after this node becomes VRRP MASTER."""
     from core import bov_manager, network_manager, ssl_vpn
 
-    # WAN VIP must move with LAN VIP — regenerate keepalived if Sync only
-    # updated the DB and never rewrote AEGIS_HA_WAN on this BACKUP.
+    # 1) Hold WAN VIP without touching keepalived (reload would demote mid-promote).
     try:
         ok_w, msg_w = ensure_wan_vip_on_active()
         if not ok_w:
-            database.add_log("WARN", details="HA MASTER WAN VIP: %s" % msg_w)
+            _ha_log("WARN", "HA MASTER WAN VIP: %s" % msg_w)
     except Exception as exc:
-        database.add_log("WARN", details="HA MASTER WAN VIP ensure failed: %s" % exc)
+        _ha_log("WARN", "HA MASTER WAN VIP ensure failed: %s" % exc)
 
+    # 2) VLAN gateway IPs in RAM only.
     try:
-        # persist=False: never netplan-apply on failover — that stripped the
-        # node LAN IP and left only the VIP (e.g. 10.16.0.254) on the NIC.
         network_manager.apply_vlans(persist=False)
     except Exception as exc:
-        database.add_log("WARN", details="HA MASTER VLAN apply failed: %s" % exc)
+        _ha_log("WARN", "HA MASTER VLAN apply failed: %s" % exc)
 
+    # 3) Site-to-site before SSL datapath pins IPsec policy routing.
     try:
         bov_manager.apply_ipsec_tunnels()
     except Exception as exc:
-        database.add_log("WARN", details="HA MASTER IPSec apply failed: %s" % exc)
+        _ha_log("WARN", "HA MASTER IPSec apply failed: %s" % exc)
 
     try:
         bov_manager.restore_tunnels_on_boot()
     except Exception as exc:
-        database.add_log("WARN", details="HA MASTER tunnel restore failed: %s" % exc)
+        _ha_log("WARN", "HA MASTER tunnel restore failed: %s" % exc)
 
-    # Force every enabled tunnel up — restore alone can skip already-written confs.
-    for tunnel in database.get_bov_tunnels():
-        if not tunnel.get("enabled", 1):
-            continue
-        try:
-            ok, msg = bov_manager.connect_tunnel(tunnel)
-            if not ok:
-                database.add_log(
+    def _bring_tunnels():
+        for tunnel in database.get_bov_tunnels():
+            if not tunnel.get("enabled", 1):
+                continue
+            try:
+                ok, msg = bov_manager.connect_tunnel(tunnel)
+                if not ok:
+                    _ha_log(
+                        "WARN",
+                        "HA MASTER tunnel %s: %s" % (tunnel.get("name"), msg),
+                    )
+            except Exception as exc:
+                _ha_log(
                     "WARN",
-                    details="HA MASTER tunnel %s: %s" % (tunnel.get("name"), msg),
+                    "HA MASTER tunnel %s failed: %s" % (tunnel.get("name"), exc),
                 )
-        except Exception as exc:
-            database.add_log(
-                "WARN",
-                details="HA MASTER tunnel %s failed: %s" % (tunnel.get("name"), exc),
-            )
 
+    _bring_tunnels()
+    # WAN VIP / DNS for remote_gateway may lag a second on promote — retry once.
+    time.sleep(1.5)
     try:
+        ensure_wan_vip_on_active()
+    except Exception:
+        pass
+    _bring_tunnels()
+
+    # 4) SSL after WAN VIP is pinned so clients hit the floating address.
+    try:
+        from core.ssl_vpn import is_pki_initialized
         cfg = database.get_ssl_vpn_config() or {}
-        wants = int(cfg.get("enabled") or 0) == 1 or (cfg.get("status") or "") == "Running"
-        if wants and (cfg.get("ca_cert") or cfg.get("server_cert")):
+        has_pki = bool(cfg.get("ca_cert") or cfg.get("server_cert")) or is_pki_initialized()
+        # Backup demote sets status=Stopped; enabled=1 (or existing PKI) must still start SSL.
+        wants = (
+            int(cfg.get("enabled") or 0) == 1
+            or (cfg.get("status") or "") == "Running"
+            or has_pki
+        )
+        if wants and has_pki:
             _materialize_ssl_vpn_pki(cfg)
             ssl_vpn.write_auth_script()
             ok, msg = ssl_vpn.refresh_for_wan_vip()
             if not ok:
                 ok, msg = ssl_vpn.start_server()
             if not ok:
-                database.add_log("WARN", details="HA MASTER SSL VPN start failed: %s" % msg)
+                _ha_log("WARN", "HA MASTER SSL VPN start failed: %s" % msg)
     except Exception as exc:
-        database.add_log("WARN", details="HA MASTER SSL VPN start failed: %s" % exc)
+        _ha_log("WARN", "HA MASTER SSL VPN start failed: %s" % exc)
 
     try:
         bov_manager.pin_ipsec_nat_rules()
     except Exception:
         pass
 
-    # Mail / DNAT / PAT must land on the node that now holds the WAN VIP.
+    # 5) Firewall/NAT last, then always re-pin SSL/IPsec datapath.
     try:
         from core import rules_engine
         rules_engine.sync_all_rules()
     except Exception as exc:
-        database.add_log("WARN", details="HA MASTER firewall sync failed: %s" % exc)
+        _ha_log("WARN", "HA MASTER firewall sync failed: %s" % exc)
     try:
         network_manager.ensure_nat_rules()
     except Exception as exc:
-        database.add_log("WARN", details="HA MASTER NAT ensure failed: %s" % exc)
-    # sync_all_rules already restores SSL datapath; call again in case SSL
-    # started just above and status was not Running yet during sync.
+        _ha_log("WARN", "HA MASTER NAT ensure failed: %s" % exc)
     try:
         ssl_vpn.ensure_ssl_vpn_datapath()
     except Exception as exc:
-        database.add_log("WARN", details="HA MASTER SSL datapath failed: %s" % exc)
+        _ha_log("WARN", "HA MASTER SSL datapath failed: %s" % exc)
+    try:
+        bov_manager.pin_ipsec_nat_rules()
+    except Exception:
+        pass
+    # Final S2S nudge after datapath/NAT settled.
+    _bring_tunnels()
 
     try:
         tunnels = database.get_bov_tunnels()

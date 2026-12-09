@@ -91,13 +91,17 @@ def _write_swanctl_conf(tunnel):
     dpd_delay  = tunnel.get("dpd_interval", 30)
     dpd_action = "restart" if tunnel.get("dpd_enabled", 1) else "none"
 
-    # Prefer HA WAN VIP so site-to-site follows the floating address on failover.
+    # Prefer HA WAN VIP only when it is actually on an interface — otherwise
+    # swanctl initiate fails and S2S stays Down after failover.
     local_addrs_line = ""
     try:
         ha = database.get_ha_config() or {}
         wan_vip = (ha.get("wan_virtual_ip") or "").strip().split("/")[0]
         if int(ha.get("enabled") or 0) == 1 and wan_vip:
-            local_addrs_line = f"        local_addrs = {wan_vip}\n"
+            ok_a, out_a, _ = run(["ip", "-4", "addr", "show"], timeout=5)
+            held = ok_a and (("inet %s/" % wan_vip) in (out_a or "") or ("inet %s " % wan_vip) in (out_a or ""))
+            if held:
+                local_addrs_line = f"        local_addrs = {wan_vip}\n"
     except Exception:
         local_addrs_line = ""
 
@@ -187,18 +191,29 @@ def pin_ipsec_nat_rules():
         if t.get("enabled", 1) and t.get("type") in ("IKEv2", "IKEv1")
     ]
     vpn_net = _vpn_cidr()
+    # Only steer SSL into table 220 when an IPsec SA is actually up — otherwise
+    # the rule blackholes peer LANs (SSL "works" then loses remote/office paths).
+    ok_sas, sas_out, _ = _swanctl(["--list-sas"], timeout=8)
+    sas_text = sas_out or ""
+
     for t in reversed(tunnels):
         locals_ = _subnet_list(t.get("local_subnets"))
         remotes = _subnet_list(t.get("remote_subnets"))
         if not locals_ or not remotes:
             continue
         lan_ip = _lan_ip_for_tunnel(t)
+        name = (t.get("name") or "").replace(" ", "_")
+        sa_up = ok_sas and any(
+            line.startswith(name + ":") and "ESTABLISHED" in line
+            for line in sas_text.splitlines()
+        )
 
         for remote_ts in remotes:
             run(["ip", "rule", "del", "from", vpn_net, "to", remote_ts,
                  "lookup", "220", "pref", "205"])
-            run(["ip", "rule", "add", "from", vpn_net, "to", remote_ts,
-                 "lookup", "220", "pref", "205"])
+            if sa_up:
+                run(["ip", "rule", "add", "from", vpn_net, "to", remote_ts,
+                     "lookup", "220", "pref", "205"])
             if lan_ip:
                 _reinsert_nat([
                     "-s", vpn_net, "-d", remote_ts,

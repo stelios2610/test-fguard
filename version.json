@@ -1,13 +1,12 @@
 {
   "changelog": [
-    "HA boot: stale BACKUP demote no longer kills SSL/S2S after the node already holds the LAN VIP.",
-    "Site-to-site: call /usr/sbin/swanctl by absolute path so keepalived notify PATH cannot show ERROR.",
-    "Site-to-site: do not restart StrongSwan when applying tunnels if it is already running.",
-    "HA notify script exports a full PATH including /usr/sbin.",
-    "HA WAN VIP: optional unicast peer (ha_wan_peer_ip) so Hyper-V WAN no longer split-brains the floating address."
+    "HA promote: never reload keepalived while activating \u2014 that demoted SSL mid-failover and dropped LAN.",
+    "HA promote: pin WAN VIP with ip addr if needed, then retry site-to-site after VIP is held.",
+    "Site-to-site: bind local_addrs to WAN VIP only when the VIP is on the NIC.",
+    "SSL datapath: do not steer clients into IPsec table 220 unless the tunnel is ESTABLISHED (avoids blackhole)."
   ],
   "date": "2026-12-09",
-  "sha256": "954ddb089d76a5353660b83b7eb15e8e736abfbeffe4b996a55c10e31bab5b5b",
-  "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.94.zip",
-  "version": "1.0.94"
+  "sha256": "a8031b860bae93dcbf44e33dd52be452934a2762d249bdb56daba5ddde8af106",
+  "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.95.zip",
+  "version": "1.0.95"
 }
