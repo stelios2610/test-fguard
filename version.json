@@ -1,12 +1,13 @@
 {
-  "version": "1.0.88",
+  "version": "1.0.87",
   "date": "2026-12-09",
   "product": "FGUARD",
   "changelog": [
-    "HA MASTER promote re-applies firewall + DNAT/PAT so mail and other port forwards keep working on the WAN VIP after failover.",
-    "WAN inbound VPN: open the configured SSL VPN and WireGuard listen ports (not only 1194), and surface when WAN VIP is not held so ISP forwards have nowhere to land.",
+    "All HA WAN VIP fixes in one build: BACKUP keeps WAN VIP, policy clone syncs shared VIP/auth, WAN opens real SSL/WG ports, status warns if VIP not held, MASTER promote re-applies DNAT/PAT so mail and other forwards keep working after failover.",
     "BACKUP HA Save keeps WAN VIP in the local database; missing wan_* columns are added on save.",
     "HA policy clone pushes shared LAN/WAN VIP and auth settings to BACKUP without changing role or priority.",
+    "WAN inbound VPN uses the configured SSL VPN and WireGuard listen ports (not only 1194).",
+    "HA MASTER promote re-applies firewall + DNAT so Dynamic NAT / mail port forwards land on the WAN VIP after failover.",
     "OTA check picks the newest trusted mirror so a stale jsDelivr cache cannot hide a newer update.",
     "HA can float a WAN Virtual IP for inbound VPN and ISP port forwards after failover.",
     "HA failover no longer runs netplan apply — that removed the node LAN IP and left only the VIP.",
