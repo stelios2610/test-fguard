@@ -18,9 +18,11 @@ LOCAL_VERSION_FILE = os.path.join(BASE_DIR, "version.json")
 UPDATES_DIR = os.path.join(BASE_DIR, "updates")
 PENDING_DIR = os.path.join(UPDATES_DIR, "pending")
 
-# AegisGuard first (hosts the zip). UPDATE-FGUARD next.
-# GitHub raw URLs are case-sensitive — "Updates-FGUARD" 404s.
+# jsDelivr first — GitHub raw CDN can serve stale version.json for a long time.
+# Raw mirrors stay as fallback. UPDATE-FGUARD path is case-sensitive.
 UPDATE_REPO_CANDIDATES = (
+    "https://cdn.jsdelivr.net/gh/stelios2610/AegisGuard@main",
+    "https://cdn.jsdelivr.net/gh/stelios2610/UPDATE-FGUARD@main",
     "https://raw.githubusercontent.com/stelios2610/AegisGuard/main",
     "https://raw.githubusercontent.com/stelios2610/UPDATE-FGUARD/main",
 )
