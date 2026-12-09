@@ -18,10 +18,11 @@ LOCAL_VERSION_FILE = os.path.join(BASE_DIR, "version.json")
 UPDATES_DIR = os.path.join(BASE_DIR, "updates")
 PENDING_DIR = os.path.join(UPDATES_DIR, "pending")
 
-# Prefer Updates-FGUARD; fall back to AegisGuard when that mirror is unreachable.
+# AegisGuard first (hosts the zip). UPDATE-FGUARD next.
+# GitHub raw URLs are case-sensitive — "Updates-FGUARD" 404s.
 UPDATE_REPO_CANDIDATES = (
-    "https://raw.githubusercontent.com/stelios2610/Updates-FGUARD/main",
     "https://raw.githubusercontent.com/stelios2610/AegisGuard/main",
+    "https://raw.githubusercontent.com/stelios2610/UPDATE-FGUARD/main",
 )
 UPDATE_REPO_RAW = UPDATE_REPO_CANDIDATES[0]
 VERSION_URL = f"{UPDATE_REPO_RAW}/version.json"

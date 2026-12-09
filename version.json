@@ -1,5 +1,6 @@
 {
   "changelog": [
+    "Fix OTA check URL: UPDATE-FGUARD raw path is case-sensitive, so the update list works again.",
     "HA notify is rewritten on OTA so BACKUP failover starts VLAN/VPN without re-Apply; activate forces every enabled tunnel and SSL VPN up.",
     "HA policy clone includes VLAN definitions and VPN tunnels/users/keys; firewall.db role and license stay local.",
     "HA SSH trust now waits for the backup sshd to finish restarting after PermitRootLogin is fixed, and surfaces the real SSH error if login still fails.",
@@ -19,7 +20,7 @@
     "A firewall rule can leave one device out of Web Filter, Application Control, or both."
   ],
   "date": "2026-12-09",
-  "sha256": "39a8bd75d22d64956868d70a2e8c40224e66952c472fb26e82043e57d8276990",
-  "url": "https://raw.githubusercontent.com/stelios2610/AegisGuard/main/fguard-1.0.80.zip",
-  "version": "1.0.80"
+  "sha256": "10bd06204bac272abe0c85afb53dc57ad60cad26cb29439b109c90c63ba73ef9",
+  "url": "https://raw.githubusercontent.com/stelios2610/AegisGuard/main/fguard-1.0.81.zip",
+  "version": "1.0.81"
 }
