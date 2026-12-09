@@ -173,6 +173,8 @@ def test_ssh_trust_and_sync_are_master_only():
         source = handle.read()
     assert 'Only the MASTER node sets up SSH trust to the backup' in source
     assert 'Only the MASTER node pushes policy to the peer' in source
+    assert "wait_peer_ssh_ready" in source
+    assert "peer_ssh_probe" in source
     with open("web/api.py", "r", encoding="utf-8") as handle:
         api = handle.read()
     assert 'data["sync_enabled"] = 0' in api
