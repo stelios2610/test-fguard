@@ -1,11 +1,12 @@
 {
   "changelog": [
-    "HA failover: site-to-site retries harder after promote so a stale peer SA no longer leaves S2S Down.",
-    "SSL VPN: tun-mtu 1400 + mssfix/TCPMSS clamp so internet over SSL does not crawl.",
-    "SSL datapath: drop stale SNAT to node .1/.2 when HA VIP is active."
+    "HA STOP: force demote SSL/S2S when keepalived stops so the peer drops the old SA.",
+    "HA promote: longer S2S retry window for peer DPD after hard master loss.",
+    "SSL on promote: verify OpenVPN is actually active; MSS clamp kept for slow SSL internet.",
+    "IPsec: explicit dpd_timeout so stale SAs clear faster on failover."
   ],
   "date": "2026-12-09",
-  "sha256": "b85853c1ff531cd6f606e143494badb82a4c7be17a4c3f66ff94bed0bbdc5124",
-  "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.97.zip",
-  "version": "1.0.97"
+  "sha256": "52c39bd93418c9f029c848095f8ff2511020fd462fa25a6cee30fa2b440510e8",
+  "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.98.zip",
+  "version": "1.0.98"
 }

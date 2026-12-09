@@ -302,9 +302,14 @@ def refresh_for_wan_vip():
     ensure_wan_input_allow()
     if IS_LINUX:
         ensure_ssl_vpn_datapath()
-        if not reload_systemd_server()[0]:
-            return start_server()
+        if not reload_systemd_server()[0] or not is_server_running():
+            ok, msg = start_server()
+            if not ok:
+                return False, msg
         ensure_ssl_vpn_datapath()
+        if not is_server_running():
+            return False, "OpenVPN inactive after refresh"
+        database.save_ssl_vpn_config(status="Running", enabled=1)
         return True, "SSL VPN refreshed for WAN VIP"
     return True, msg
 
@@ -415,6 +420,11 @@ def get_server_status():
         elif _server_process and _server_process.poll() is not None:
             _server_status = "Stopped"
     return _server_status
+
+
+def is_server_running():
+    """True when the OpenVPN server process/unit is actually up."""
+    return get_server_status() == "Running"
 
 
 # ── Push Route iptables helpers ───────────────────────────────────────────────

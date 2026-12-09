@@ -322,6 +322,10 @@ case "$STATE" in
     FAULT)
         run_ha_hook demote_failover_services
         ;;
+    STOP)
+        # keepalived stop/crash: VIP may still linger — force demote so peer SA dies
+        run_ha_hook demote_failover_services_stop
+        ;;
 esac
 """ % nat_line
     try:
@@ -630,8 +634,9 @@ def activate_failover_services():
                 )
 
     _bring_tunnels()
-    # Peer may still hold a stale SA to the dead MASTER — give DPD time, retry.
-    for delay in (2, 4, 6):
+    # Peer may still hold a stale SA to the dead MASTER — wait for DPD, retry hard.
+    # dpd_timeout on both ends is ~45s; cover that window plus a little slack.
+    for delay in (3, 5, 8, 12, 15, 20, 25):
         time.sleep(delay)
         try:
             ensure_wan_vip_on_active()
@@ -662,7 +667,10 @@ def activate_failover_services():
             ok, msg = ssl_vpn.refresh_for_wan_vip()
             if not ok:
                 ok, msg = ssl_vpn.start_server()
-            if not ok:
+            # refresh/restart can report ok while the unit stays inactive — verify.
+            if not ssl_vpn.is_server_running():
+                ok, msg = ssl_vpn.start_server()
+            if not ok or not ssl_vpn.is_server_running():
                 _ha_log("WARN", "HA MASTER SSL VPN start failed: %s" % msg)
     except Exception as exc:
         _ha_log("WARN", "HA MASTER SSL VPN start failed: %s" % exc)
@@ -725,22 +733,28 @@ def _materialize_ssl_vpn_pki(cfg):
             pass
 
 
-def demote_failover_services():
-    """Standby / FAULT: drop VPN daemons and VLAN IPs so the active MASTER owns them."""
+def demote_failover_services(force=False):
+    """Standby / FAULT / STOP: drop VPN daemons and VLAN IPs so the active MASTER owns them.
+
+    force=True (keepalived STOP): always tear down VPN even if VIP still lingers
+    on the NIC — otherwise the peer keeps the old SA and the new MASTER S2S sticks
+    in CONNECTING.
+    """
     from core import bov_manager, network_manager, ssl_vpn
 
     # Boot race: keepalived enters BACKUP(init) then MASTER. A slow BACKUP
     # demote must not kill VPN after we already hold the LAN VIP as MASTER.
-    try:
-        cfg = database.get_ha_config() or {}
-        lan_vip = (cfg.get("virtual_ip") or "").strip().split("/")[0]
-        if lan_vip:
-            ok, out, _ = run(["ip", "-4", "addr", "show"], timeout=5)
-            if ok and ("inet %s/" % lan_vip) in (out or ""):
-                _ha_log("INFO", "HA: skip demote — LAN VIP %s still held" % lan_vip)
-                return
-    except Exception:
-        pass
+    if not force:
+        try:
+            cfg = database.get_ha_config() or {}
+            lan_vip = (cfg.get("virtual_ip") or "").strip().split("/")[0]
+            if lan_vip:
+                ok, out, _ = run(["ip", "-4", "addr", "show"], timeout=5)
+                if ok and ("inet %s/" % lan_vip) in (out or ""):
+                    _ha_log("INFO", "HA: skip demote — LAN VIP %s still held" % lan_vip)
+                    return
+        except Exception:
+            pass
 
     # Drop a WAN VIP we may have force-added on promote; VRRP also clears its own.
     try:
@@ -765,13 +779,25 @@ def demote_failover_services():
             bov_manager.disconnect_tunnel(tunnel)
         except Exception:
             pass
+        # Make sure half-open CONNECTING SAs die too.
+        try:
+            name = (tunnel.get("name") or "").replace(" ", "_")
+            if name:
+                bov_manager._swanctl(["--terminate", "--ike", name], timeout=8)
+        except Exception:
+            pass
 
     try:
         network_manager.release_vlan_addresses()
     except Exception as exc:
         _ha_log("WARN", "HA BACKUP VLAN release failed: %s" % exc)
 
-    _ha_log("INFO", "HA: became BACKUP — VLAN/VPN demoted")
+    _ha_log("INFO", "HA: became BACKUP — VLAN/VPN demoted%s" % (" (forced STOP)" if force else ""))
+
+
+def demote_failover_services_stop():
+    """keepalived STOP: tear down VPN even while VIP addresses are still present."""
+    demote_failover_services(force=True)
 
 
 def get_ha_status():

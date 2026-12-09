@@ -118,6 +118,7 @@ def _write_swanctl_conf(tunnel):
         remote_addrs = {remote_gw}
 {local_addrs_line}        encap = {encap}
         dpd_delay = {dpd_delay}s
+        dpd_timeout = {max(int(dpd_delay) * 2, 45)}s
         local {{
             auth = psk
         }}
@@ -320,6 +321,7 @@ def connect_ipsec_tunnel(tunnel):
     _swanctl(["--terminate", "--ike", name], timeout=8)
     _swanctl(["--load-all"], timeout=15)
     last_err = ""
+    # A few initiates per call; HA promote loops this with longer outer waits for peer DPD.
     for attempt in range(1, 5):
         ok, out, err = _swanctl(["--initiate", "--child", name], timeout=35)
         if ok:
