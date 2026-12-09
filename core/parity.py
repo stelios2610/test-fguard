@@ -1,9 +1,11 @@
 """Depth that pfSense and OPNsense already have. Every switch stays off until enabled.
 
 Groups, schedules, and VLAN-to-VLAN rules do nothing until rules_groups_enabled is on.
-HA policy sync does nothing until ha_full_policy is on. Suricata interface choice,
-signature mode, larger block lists, traffic graphs, and protocol identification
-stay off the same way. Session sync itself is still conntrackd.
+HA policy sync does nothing until ha_full_policy is on. When on, ha-policy.json also
+carries VLANs and VPN definitions; the standby stores them and only brings VLAN IPs
+and VPN daemons up after becoming MASTER. Suricata interface choice, signature mode,
+larger block lists, traffic graphs, and protocol identification stay off the same
+way. Session sync itself is still conntrackd.
 """
 import ipaddress
 import json
@@ -219,7 +221,8 @@ def rsync_excludes(full_policy):
     return names
 
 
-def build_policy(rules, nat_rules, aliases, settings):
+def build_policy(rules, nat_rules, aliases, settings, vlans=None, bov_tunnels=None,
+                 ssl_vpn=None, ssl_vpn_routes=None, vpn_users=None):
     kept = {}
     for key in POLICY_SETTINGS:
         if key in (settings or {}):
@@ -229,6 +232,11 @@ def build_policy(rules, nat_rules, aliases, settings):
         "nat_rules": list(nat_rules or []),
         "aliases": list(aliases or []),
         "settings": kept,
+        "vlans": list(vlans or []),
+        "bov_tunnels": list(bov_tunnels or []),
+        "ssl_vpn": dict(ssl_vpn or {}),
+        "ssl_vpn_routes": list(ssl_vpn_routes or []),
+        "vpn_users": list(vpn_users or []),
     }
 
 
@@ -237,6 +245,14 @@ def sanitize_policy(document):
         raise ValueError("HA policy file has no rules")
     if len(document["rules"]) > 5000 or len(document.get("nat_rules") or []) > 2000:
         raise ValueError("HA policy file is too large")
+    if len(document.get("vlans") or []) > 256:
+        raise ValueError("HA policy has too many VLANs")
+    if len(document.get("bov_tunnels") or []) > 256:
+        raise ValueError("HA policy has too many VPN tunnels")
+    if len(document.get("ssl_vpn_routes") or []) > 500:
+        raise ValueError("HA policy has too many SSL VPN routes")
+    if len(document.get("vpn_users") or []) > 2000:
+        raise ValueError("HA policy has too many VPN users")
     settings = document.get("settings") or {}
     if not isinstance(settings, dict):
         raise ValueError("HA policy settings are invalid")
@@ -249,6 +265,14 @@ def sanitize_policy(document):
     document["settings"] = cleaned
     document["nat_rules"] = list(document.get("nat_rules") or [])
     document["aliases"] = list(document.get("aliases") or [])
+    document["vlans"] = list(document.get("vlans") or [])
+    document["bov_tunnels"] = list(document.get("bov_tunnels") or [])
+    ssl_vpn = document.get("ssl_vpn") or {}
+    if ssl_vpn and not isinstance(ssl_vpn, dict):
+        raise ValueError("HA policy SSL VPN block is invalid")
+    document["ssl_vpn"] = dict(ssl_vpn)
+    document["ssl_vpn_routes"] = list(document.get("ssl_vpn_routes") or [])
+    document["vpn_users"] = list(document.get("vpn_users") or [])
     return document
 
 
@@ -378,6 +402,11 @@ def export_policy(directory):
         database.get_nat_rules(),
         database.list_aliases(),
         database.get_all_settings(),
+        vlans=database.get_vlans(),
+        bov_tunnels=database.get_bov_tunnels(),
+        ssl_vpn=database.get_ssl_vpn_config(),
+        ssl_vpn_routes=database.get_ssl_vpn_routes(),
+        vpn_users=database.get_vpn_users_for_ha(),
     )
     path = os.path.join(directory, POLICY_NAME)
     with open(path, "w", encoding="utf-8") as handle:
@@ -387,7 +416,11 @@ def export_policy(directory):
 
 
 def import_policy_on_backup():
-    """BACKUP nodes apply ha-policy.json when the master turned policy sync on."""
+    """BACKUP nodes store ha-policy.json (rules, VLANs, VPN) without bringing services up.
+
+    VLAN gateway IPs and VPN daemons stay down until this node becomes MASTER
+    and keepalived runs the notify activate path.
+    """
     from db import database
     config = database.get_ha_config()
     if (config.get("role") or "") != "BACKUP":
