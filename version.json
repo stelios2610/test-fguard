@@ -1,7 +1,7 @@
 {
   "changelog": [
-    "Failover: BACKUP regenerates keepalived AEGIS_HA_WAN on Sync/promote so WAN VIP is Holding after MASTER dies (VPN/mail via ISP forward).",
-    "Complete HA WAN VIP + SSL VIP + DNAT. Standalone firewall unchanged \u2014 cluster only when HA enabled.",
+    "Complete HA package 1.0.90 (WAN VIP failover hold on BACKUP + Sync keepalived rewrite).",
+    "CDN/OTA: AegisGuard primary mirror. Standalone unchanged when HA off.",
     "BACKUP keeps WAN VIP; HA sync shares LAN/WAN VIP and auth without changing role.",
     "SSL VPN over WAN VIP uses multihome only with HA WAN VIP.",
     "MASTER promote re-applies firewall + DNAT for mail and other forwards.",
