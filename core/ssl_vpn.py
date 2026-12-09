@@ -148,6 +148,9 @@ keepalive 10 120
 max-clients 100
 persist-key
 persist-tun
+# Avoid path-MTU blackholes over WAN/HA (feels like "internet crawling").
+tun-mtu 1400
+mssfix 1360
 user nobody
 group nogroup
 status /var/log/fguard-ssl-vpn-status.log 5
@@ -456,6 +459,15 @@ def apply_vpn_internet_nat():
     run(["iptables", "-I", "FORWARD", "4", "-i", wan_if, "-o", "tun0",
          "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"])
     run(["iptables", "-t", "nat", "-A", "POSTROUTING", "-s", vpn_net, "-o", wan_if, "-j", "MASQUERADE"])
+    # Clamp MSS so SSL clients do not stall on large TCP over VPN/WAN.
+    run([
+        "iptables", "-t", "mangle", "-D", "FORWARD",
+        "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--clamp-mss-to-pmtu",
+    ])
+    run([
+        "iptables", "-t", "mangle", "-A", "FORWARD",
+        "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--clamp-mss-to-pmtu",
+    ])
     try:
         from core.bov_manager import pin_ipsec_nat_rules
         pin_ipsec_nat_rules()
@@ -490,6 +502,38 @@ def ensure_ssl_vpn_datapath():
                 apply_push_route_rules(network, netmask)
             except Exception:
                 pass
+    # Drop stale SNAT to node-local LAN IP when HA VIP is the right source.
+    try:
+        ha = database.get_ha_config() or {}
+        vip = (ha.get("virtual_ip") or "").strip().split("/")[0]
+        if int(ha.get("enabled") or 0) == 1 and vip:
+            vpn_net = _vpn_cidr()
+            for route in database.get_ssl_vpn_routes() or []:
+                if not route.get("enabled", 1):
+                    continue
+                network = (route.get("network") or "").strip()
+                netmask = (route.get("netmask") or "").strip()
+                if not (network and netmask):
+                    continue
+                cidr = f"{network}/{_netmask_to_cidr(netmask)}"
+                # Keep VIP SNAT; remove common node .1/.2 leftovers if present in DB gateway.
+                for bad in set(filter(None, [
+                    (database.get_setting("lan_ip", "") or "").split("/")[0],
+                    ((database.get_ha_config() or {}).get("peer_ip") or "").split("/")[0],
+                ])):
+                    if bad and bad != vip:
+                        run([
+                            "iptables", "-t", "nat", "-D", "POSTROUTING",
+                            "-s", vpn_net, "-d", cidr, "-j", "SNAT", "--to-source", bad,
+                        ])
+    except Exception:
+        pass
+    # Keep GUI status honest when systemd OpenVPN is already up.
+    try:
+        if get_server_status() == "Running":
+            database.save_ssl_vpn_config(status="Running")
+    except Exception:
+        pass
     return True, "ssl vpn datapath ok"
 
 

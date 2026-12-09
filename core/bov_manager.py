@@ -311,14 +311,29 @@ def apply_ipsec_tunnels():
 
 
 def connect_ipsec_tunnel(tunnel):
+    """Bring an IKEv2 child up. On HA promote the peer may still hold a stale SA
+    to the old node IP — terminate locally, reload, then initiate with retries.
+    """
+    import time as _time
     name = tunnel["name"].replace(" ", "_")
-    ok, out, err = _swanctl(["--initiate", "--child", name], timeout=30)
-    if ok:
-        database.update_bov_tunnel(tunnel["id"], status="Up", last_up=datetime.now().isoformat())
-        database.add_log("INFO", details=f"BOV IPSec UP: {tunnel['name']}")
-    else:
-        database.update_bov_tunnel(tunnel["id"], status="Error")
-    return ok, out if ok else err
+    # Clear local half-open / stale SA so IKE_AUTH can complete after failover.
+    _swanctl(["--terminate", "--ike", name], timeout=8)
+    _swanctl(["--load-all"], timeout=15)
+    last_err = ""
+    for attempt in range(1, 5):
+        ok, out, err = _swanctl(["--initiate", "--child", name], timeout=35)
+        if ok:
+            database.update_bov_tunnel(tunnel["id"], status="Up", last_up=datetime.now().isoformat())
+            database.add_log("INFO", details=f"BOV IPSec UP: {tunnel['name']}")
+            pin_ipsec_nat_rules()
+            return True, out
+        last_err = err or out or "initiate failed"
+        # Peer may still be DPD-clearing the dead MASTER SA.
+        _time.sleep(2 * attempt)
+        _swanctl(["--terminate", "--ike", name], timeout=5)
+        _swanctl(["--load-all"], timeout=15)
+    database.update_bov_tunnel(tunnel["id"], status="Error")
+    return False, last_err
 
 
 def disconnect_ipsec_tunnel(tunnel):

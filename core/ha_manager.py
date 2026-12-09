@@ -630,13 +630,20 @@ def activate_failover_services():
                 )
 
     _bring_tunnels()
-    # WAN VIP / DNS for remote_gateway may lag a second on promote — retry once.
-    time.sleep(1.5)
-    try:
-        ensure_wan_vip_on_active()
-    except Exception:
-        pass
-    _bring_tunnels()
+    # Peer may still hold a stale SA to the dead MASTER — give DPD time, retry.
+    for delay in (2, 4, 6):
+        time.sleep(delay)
+        try:
+            ensure_wan_vip_on_active()
+        except Exception:
+            pass
+        _bring_tunnels()
+        try:
+            ok_sas, sas_out, _ = bov_manager._swanctl(["--list-sas"], timeout=8)
+            if ok_sas and "ESTABLISHED" in (sas_out or ""):
+                break
+        except Exception:
+            pass
 
     # 4) SSL after WAN VIP is pinned so clients hit the floating address.
     try:
