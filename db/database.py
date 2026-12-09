@@ -1269,6 +1269,13 @@ def replace_synced_policy(document):
         conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, str(value)))
     conn.commit()
     conn.close()
+    # Shared HA VIP / auth fields from master — never overwrite local role/priority/peer.
+    shared = document.get("ha_shared") or {}
+    if shared:
+        from core.parity import HA_SHARED_KEYS
+        patch = {k: shared[k] for k in HA_SHARED_KEYS if k in shared}
+        if patch:
+            save_ha_config(**patch)
 
 
 # ─── Logs ─────────────────────────────────────────────────────────────────────
@@ -2419,7 +2426,25 @@ def delete_wan_link(link_id):
 
 # ─── HA Config ────────────────────────────────────────────────────────────────
 
+def ensure_ha_columns():
+    """Add HA columns introduced after first install (safe to call often)."""
+    conn = get_connection()
+    for col, typedef in (
+        ("peer_hostkey", "TEXT DEFAULT ''"),
+        ("wan_interface", "TEXT DEFAULT ''"),
+        ("wan_virtual_ip", "TEXT DEFAULT ''"),
+        ("wan_virtual_ip_mask", "INTEGER DEFAULT 24"),
+    ):
+        try:
+            conn.execute(f"ALTER TABLE ha_config ADD COLUMN {col} {typedef}")
+        except Exception:
+            pass
+    conn.commit()
+    conn.close()
+
+
 def get_ha_config():
+    ensure_ha_columns()
     conn = get_connection()
     row = conn.execute("SELECT * FROM ha_config WHERE id = 1").fetchone()
     conn.close()
@@ -2451,11 +2476,17 @@ def delete_fleet_node(node_id):
 
 
 def save_ha_config(**kwargs):
+    ensure_ha_columns()
     allowed = {"enabled","role","interface","virtual_ip","virtual_ip_mask",
                "wan_interface","wan_virtual_ip","wan_virtual_ip_mask",
                "router_id","priority","advert_interval","auth_pass","peer_ip",
                "peer_hostkey","preempt","sync_enabled","sync_peer","sync_interval"}
     fields = {k: v for k, v in kwargs.items() if k in allowed}
+    # Keep text VIPs trimmed so blank UI values do not leave stray spaces.
+    for key in ("virtual_ip", "wan_virtual_ip", "wan_interface", "interface",
+                "peer_ip", "sync_peer", "auth_pass"):
+        if key in fields and isinstance(fields[key], str):
+            fields[key] = fields[key].strip()
     fields["updated_at"] = datetime.now().isoformat()
     sets = ", ".join(f"{k} = ?" for k in fields)
     values = list(fields.values())

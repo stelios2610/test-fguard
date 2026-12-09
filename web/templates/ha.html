@@ -42,6 +42,7 @@
       </div>
     </div>
     <p class="text-muted">Policy clone: the backup keeps its own role, password, and license, and receives the master’s rules, NAT, groups, traffic policy, VLANs, and VPN (SSL / WireGuard / site-to-site). VLAN IPs and VPN services start only when a node becomes MASTER. Optional WAN Virtual IP floats on the WAN NIC so ISP port forwards and inbound VPN keep the same endpoint after failover. Only the MASTER sets up SSH trust and pushes policy. LAN clients use the LAN VIP; internet VPN uses the WAN VIP.</p>
+    <div id="st-wan-hint" class="alert alert-warning" style="display:none;margin-top:10px"></div>
     <div style="display:flex;gap:16px;flex-wrap:wrap;margin:10px 0 12px">
       <div>
         <div class="text-muted" style="font-size:11px">POLICY CLONE</div>
@@ -104,7 +105,7 @@
       <div class="form-group">
         <label class="form-label">WAN Virtual IP</label>
         <input class="form-control font-mono" id="ha-wan-vip" value="{{ ha.wan_virtual_ip or '' }}" placeholder="e.g. 192.168.1.254">
-        <div class="text-muted" style="font-size:11px">Optional floating WAN IP. Same subnet as the ISP router; unused by either node.</div>
+        <div class="text-muted" style="font-size:11px">Same value on MASTER and BACKUP. Prefer Save on MASTER then Sync — BACKUP also stores it locally.</div>
       </div>
       <div class="form-group">
         <label class="form-label">WAN VIP Prefix</label>
@@ -216,7 +217,7 @@
     </div>
   </div>
   <div class="alert alert-warning" style="margin-top:12px">
-    Both nodes must have <code>apt install keepalived</code>. Clients connect to the <strong>Virtual IP</strong> — it automatically moves to the active MASTER.
+    Both nodes need keepalived. On Hyper-V enable <strong>MAC address spoofing</strong> on the WAN (and LAN) NIC of both VMs or the floating VIP will not answer ARP. ISP port forward must target the <strong>WAN VIP</strong>, and MASTER must show <strong>Holding VIP</strong> for WAN before VPN packets arrive — without that, the forward has nowhere to land.
   </div>
 </div>
 
@@ -241,6 +242,16 @@ async function refreshStatus() {
   } else {
     wanHeld.textContent = 'Not set';
     wanHeld.style.color = 'var(--text-muted)';
+  }
+  const wanHint = document.getElementById('st-wan-hint');
+  if (wanHint) {
+    if (s.wan_vip_hint) {
+      wanHint.style.display = 'block';
+      wanHint.className = 'alert ' + (s.inbound_vpn_ready ? 'alert-info' : 'alert-warning');
+      wanHint.textContent = s.wan_vip_hint;
+    } else {
+      wanHint.style.display = 'none';
+    }
   }
 
   const kpBadge = document.getElementById('st-kp');
@@ -291,7 +302,16 @@ async function saveHAConfig() {
   try {
     const r = await POST('/api/ha/config', data);
     if (r.peer_hostkey) document.getElementById('ha-hostkey').value = r.peer_hostkey;
+    if (r.wan_interface !== undefined) document.getElementById('ha-wan-iface').value = r.wan_interface || '';
+    if (r.wan_virtual_ip !== undefined) document.getElementById('ha-wan-vip').value = r.wan_virtual_ip || '';
+    if (r.wan_virtual_ip_mask !== undefined) document.getElementById('ha-wan-vip-mask').value = r.wan_virtual_ip_mask || 24;
+    if (r.virtual_ip) document.getElementById('ha-vip').value = r.virtual_ip;
+    if (data.role === 'BACKUP' && !(r.wan_virtual_ip || '').trim() && (data.wan_virtual_ip || '').trim()) {
+      toast('WAN VIP was not stored. Update this node to 1.0.86+ and Save again.', 'error');
+      return;
+    }
     toast(r.message || 'HA configuration saved', 'success');
+    refreshStatus();
   } catch(e) { toast('Error: ' + e.message, 'error'); }
 }
 

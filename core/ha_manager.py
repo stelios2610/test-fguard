@@ -58,6 +58,10 @@ def write_keepalived_config():
     wan_iface   = (cfg.get("wan_interface") or "").strip()
     wan_vip     = (cfg.get("wan_virtual_ip") or "").strip()
     wan_mask    = int(cfg.get("wan_virtual_ip_mask") or 24)
+    if wan_vip and not wan_iface:
+        wan_iface = (database.get_setting("wan_interface", "") or "").strip()
+        if wan_iface:
+            database.save_ha_config(wan_interface=wan_iface)
     router_id   = int(cfg.get("router_id", 51) or 51)
     priority    = cfg.get("priority", 100)
     advert      = cfg.get("advert_interval", 1)
@@ -297,6 +301,21 @@ def apply_ha():
         database.add_log("INFO", details="HA keepalived started/reloaded")
         cfg = database.get_ha_config()
         _start_session_sync(cfg)
+        # Cluster-only: SSL replies must use the WAN VIP once keepalived holds it.
+        wan_vip = (cfg.get("wan_virtual_ip") or "").strip()
+        if cfg.get("enabled") and wan_vip and (cfg.get("role") or "") == "MASTER":
+            try:
+                from core import ssl_vpn
+                time.sleep(1.5)
+                ssl_vpn.refresh_for_wan_vip()
+            except Exception as exc:
+                database.add_log("WARN", details="HA SSL VPN VIP refresh: %s" % exc)
+            try:
+                from core import rules_engine, network_manager
+                rules_engine.sync_all_rules()
+                network_manager.ensure_nat_rules()
+            except Exception:
+                pass
         if (cfg.get("role") or "") == "MASTER":
             start_sync()
             peer = (cfg.get("sync_peer") or cfg.get("peer_ip") or "").strip()
@@ -418,8 +437,9 @@ def activate_failover_services():
         if wants and (cfg.get("ca_cert") or cfg.get("server_cert")):
             _materialize_ssl_vpn_pki(cfg)
             ssl_vpn.write_auth_script()
-            ssl_vpn.write_server_config()
-            ok, msg = ssl_vpn.start_server()
+            ok, msg = ssl_vpn.refresh_for_wan_vip()
+            if not ok:
+                ok, msg = ssl_vpn.start_server()
             if not ok:
                 database.add_log("WARN", details="HA MASTER SSL VPN start failed: %s" % msg)
     except Exception as exc:
@@ -430,10 +450,21 @@ def activate_failover_services():
     except Exception:
         pass
 
+    # Mail / DNAT / PAT must land on the node that now holds the WAN VIP.
+    try:
+        from core import rules_engine
+        rules_engine.sync_all_rules()
+    except Exception as exc:
+        database.add_log("WARN", details="HA MASTER firewall sync failed: %s" % exc)
+    try:
+        network_manager.ensure_nat_rules()
+    except Exception as exc:
+        database.add_log("WARN", details="HA MASTER NAT ensure failed: %s" % exc)
+
     tunnels = database.get_bov_tunnels()
     database.add_log(
         "WARN",
-        details="HA: became MASTER — VLAN/VPN activated (%d tunnels)" % len(tunnels),
+        details="HA: became MASTER — VLAN/VPN/NAT activated (%d tunnels)" % len(tunnels),
     )
 
 
@@ -491,6 +522,8 @@ def get_ha_status():
         "current_role": "unknown",
         "virtual_ip_held": False,
         "wan_virtual_ip_held": False,
+        "inbound_vpn_ready": False,
+        "wan_vip_hint": "",
         "peer_reachable": False,
         "peer_latency_ms": 0,
         "full_policy": database.get_setting("ha_full_policy", "0") == "1",
@@ -517,6 +550,30 @@ def get_ha_status():
         status["virtual_ip_held"] = vip in addrs
     if wan_vip:
         status["wan_virtual_ip_held"] = wan_vip in addrs
+        if status["wan_virtual_ip_held"]:
+            status["inbound_vpn_ready"] = True
+            status["wan_vip_hint"] = (
+                "WAN VIP is on this node — ISP port forward must target %s"
+                % wan_vip
+            )
+        elif status["keepalived_active"]:
+            status["wan_vip_hint"] = (
+                "WAN VIP is configured but not held here. ISP forward to %s "
+                "will drop until MASTER shows Holding (Hyper-V: enable MAC "
+                "address spoofing on the WAN NIC)."
+                % wan_vip
+            )
+        else:
+            status["wan_vip_hint"] = (
+                "Apply / Start HA so this node can hold WAN VIP %s before "
+                "ISP port forwards will deliver VPN packets."
+                % wan_vip
+            )
+    else:
+        status["wan_vip_hint"] = (
+            "No WAN VIP set. Port-forward to the node WAN IP only works on "
+            "this box; failover will not keep the same inbound endpoint."
+        )
 
     # Detect current role from keepalived state
     ok3, state_out, _ = run(["bash", "-c",
@@ -1068,9 +1125,9 @@ def ssh_reload_command(peer_ip):
         "[ -d /opt/aegisguard ] && [ ! -d /opt/fguard ] && ROOT=/opt/aegisguard; "
         "cd \"$ROOT\" && "
         "python3 -c \"from core.parity import import_policy_on_backup; "
-        "from core import rules_engine; "
+        "from core import rules_engine, network_manager; "
         "ok=import_policy_on_backup(); "
-        "rules_engine.sync_all_rules() if ok else None\"; "
+        "(rules_engine.sync_all_rules(), network_manager.ensure_nat_rules()) if ok else None\"; "
         "systemctl reload aegisguard 2>/dev/null || "
         "systemctl reload fguard 2>/dev/null || "
         "systemctl restart aegisguard 2>/dev/null || "

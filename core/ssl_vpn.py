@@ -95,13 +95,30 @@ def write_server_config():
     _dns_domain = cfg.get("dns_domain", "").strip()
     _push_domain = f'push "dhcp-option DOMAIN {_dns_domain}"\n' if _dns_domain else ""
 
+    # Only when HA WAN VIP is configured. A standalone box must keep stock OpenVPN.
+    # Without multihome, UDP replies leave from the primary WAN IP and ISP DNAT to
+    # the VIP drops them (mail DNAT is fine because conntrack rewrites).
+    wan_vip = ""
+    try:
+        ha = database.get_ha_config() or {}
+        if int(ha.get("enabled") or 0) == 1:
+            wan_vip = (ha.get("wan_virtual_ip") or "").strip()
+    except Exception:
+        wan_vip = ""
+    _multihome = ""
+    if wan_vip and (proto or "udp").lower() == "udp":
+        _multihome = (
+            "# HA WAN VIP: reply from the VIP the client hit via ISP port forward.\n"
+            "multihome\n"
+        )
+
     conf = f"""# FGUARD SSL VPN Server
 # Generated: {datetime.now().isoformat()}
 
 port {port}
 proto {proto}
 dev tun
-
+{_multihome}
 # PKI (inline)
 {_block('ca', cfg.get('ca_cert',''))}
 {_block('cert', cfg.get('server_cert',''))}
@@ -218,6 +235,77 @@ def _kill_orphan_openvpn():
         pass
 
 
+def _ha_wan_vip_active():
+    """True only when HA is on and a WAN VIP is configured (cluster path)."""
+    try:
+        ha = database.get_ha_config() or {}
+        if int(ha.get("enabled") or 0) != 1:
+            return False
+        return bool((ha.get("wan_virtual_ip") or "").strip())
+    except Exception:
+        return False
+
+
+def ensure_wan_input_allow():
+    """Accept SSL VPN on WAN INPUT for the HA VIP path only."""
+    if not IS_LINUX or not _ha_wan_vip_active():
+        return
+    cfg = database.get_ssl_vpn_config() or {}
+    try:
+        port = int(cfg.get("port") or 1194)
+    except (TypeError, ValueError):
+        port = 1194
+    proto = (cfg.get("protocol") or "udp").lower()
+    if proto not in ("udp", "tcp"):
+        proto = "udp"
+    wan = ""
+    try:
+        from core.rules_engine import _detect_wan_iface
+        wan = _detect_wan_iface() or ""
+    except Exception:
+        wan = (database.get_setting("wan_interface", "") or "").strip()
+    if not wan:
+        return
+    comment = "fguard_ssl_vip"
+    for chain in ("FGUARD_RULES_IN", "FGUARD_INPUT", "INPUT"):
+        check = [
+            "iptables", "-C", chain, "-i", wan, "-p", proto, "--dport", str(port),
+            "-m", "comment", "--comment", comment, "-j", "ACCEPT",
+        ]
+        ok, _, _ = run(check)
+        if ok:
+            continue
+        run([
+            "iptables", "-I", chain, "1", "-i", wan, "-p", proto, "--dport", str(port),
+            "-m", "comment", "--comment", comment, "-j", "ACCEPT",
+        ])
+
+
+def refresh_for_wan_vip():
+    """Rewrite OpenVPN with multihome after WAN VIP is held (HA cluster only)."""
+    if not _ha_wan_vip_active():
+        return False, "HA WAN VIP not configured"
+    cfg = database.get_ssl_vpn_config() or {}
+    wants = int(cfg.get("enabled") or 0) == 1 or (cfg.get("status") or "") == "Running"
+    if not wants:
+        return False, "SSL VPN not enabled"
+    ok, msg = write_server_config()
+    if not ok:
+        return False, msg
+    ensure_wan_input_allow()
+    if IS_LINUX:
+        try:
+            from core import rules_engine
+            rules_engine.sync_all_rules()
+        except Exception:
+            pass
+        ensure_wan_input_allow()
+        if not reload_systemd_server()[0]:
+            return start_server()
+        return True, "SSL VPN refreshed for WAN VIP"
+    return True, msg
+
+
 def start_server():
     global _server_process, _server_status
 
@@ -234,6 +322,8 @@ def start_server():
     if IS_LINUX:
         write_auth_script()
         apply_vpn_internet_nat()
+        if _ha_wan_vip_active():
+            ensure_wan_input_allow()
         _kill_orphan_openvpn()
         try:
             subprocess.run(

@@ -1,30 +1,18 @@
 {
   "changelog": [
-    "OTA check picks the newest trusted mirror so a stale jsDelivr cache cannot hide a newer update.",
-    "HA can float a WAN Virtual IP for inbound VPN and ISP port forwards after failover.",
-    "HA failover no longer runs netplan apply \u2014 that removed the node LAN IP and left only the VIP.",
-    "OTA check uses jsDelivr first so new versions appear even when GitHub raw CDN is stale.",
-    "Fix OTA check URL: UPDATE-FGUARD raw path is case-sensitive, so the update list works again.",
-    "HA notify is rewritten on OTA so BACKUP failover starts VLAN/VPN without re-Apply; activate forces every enabled tunnel and SSL VPN up.",
-    "HA policy clone includes VLAN definitions and VPN tunnels/users/keys; firewall.db role and license stay local.",
-    "HA SSH trust now waits for the backup sshd to finish restarting after PermitRootLogin is fixed, and surfaces the real SSH error if login still fails.",
-    "Fix HA SSH on old installs: OpenSSH uses the first PermitRootLogin, so post-update rewrites every sshd config and writes 00-fguard-ha.conf.",
-    "MASTER HA Save stores settings first, then creates the SSH key and installs trust on the backup.",
-    "HA SSH trust and policy push are MASTER-only. firewall.db is never rsynced.",
-    "On MASTER HA Save, SSH login trust is installed automatically with the shared Auth Password.",
-    "HA wording is FGUARD-only.",
-    "HA can clone the master policy and start session sync when conntrackd is available.",
-    "HA no longer goes FAULT when the box runs as aegisguard instead of fguard.",
-    "OTA packages include the full runtime root files.",
-    "Fresh install pulls AegisGuard main.",
-    "Dashboard is a FireWatch-style analyst view.",
-    "Email alerts work from Settings.",
-    "Traffic has IPS exempt ports for custom TCP services.",
-    "Internet is allowed by the Outgoing policy.",
-    "A firewall rule can leave one device out of Web Filter, Application Control, or both."
+    "Complete update: HA WAN VIP + SSL VIP + DNAT/mail on failover. Standalone firewall unchanged \u2014 cluster features only when HA is enabled.",
+    "BACKUP keeps WAN VIP; HA sync shares LAN/WAN VIP and auth without changing role.",
+    "SSL VPN over WAN VIP uses multihome only with HA WAN VIP (ISP NAT was dropping SSL replies; mail DNAT already worked).",
+    "MASTER promote re-applies firewall + DNAT so mail and other forwards keep working after failover.",
+    "WAN opens configured SSL/WireGuard listen ports; HA status warns if WAN VIP is not held.",
+    "HA failover no longer strips the node LAN IP via netplan apply.",
+    "HA policy clone includes VLAN/VPN; firewall.db role and license stay local.",
+    "OTA picks the newest trusted mirror; UPDATE-FGUARD URL casing fixed.",
+    "HA SSH trust is MASTER-only; notify activates VLAN/VPN on failover.",
+    "Dashboard analyst view, email alerts, IPS exempt ports, Outgoing policy, service bypass."
   ],
   "date": "2026-12-09",
-  "sha256": "46f51ddb32122ece2188704e30d4711a4dc2331a92c0fa784361eb6c3ada6b5b",
-  "url": "https://cdn.jsdelivr.net/gh/stelios2610/AegisGuard@main/fguard-1.0.85.zip",
-  "version": "1.0.85"
+  "sha256": "9dcae570441ae15488dcb4c780004661a93b7e7b9afc0ed7334e2bf0be10aa42",
+  "url": "https://cdn.jsdelivr.net/gh/stelios2610/AegisGuard@main/fguard-1.0.89.zip",
+  "version": "1.0.89"
 }

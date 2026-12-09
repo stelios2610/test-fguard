@@ -2934,14 +2934,29 @@ async def api_save_ha(request: Request):
         except ValueError as exc:
             raise HTTPException(400, str(exc))
 
+    # Fill WAN NIC from Settings when VIP is set but the HA field was left blank.
+    wan_vip = (data.get("wan_virtual_ip") or "").strip()
+    wan_iface = (data.get("wan_interface") or "").strip()
+    if wan_vip and not wan_iface:
+        wan_iface = (database.get_setting("wan_interface", "") or "").strip()
+        if wan_iface:
+            data["wan_interface"] = wan_iface
+    data["wan_virtual_ip"] = wan_vip
+    data["wan_interface"] = wan_iface
+
     # Always persist first. SSH trust is set up after Save on MASTER only.
     database.save_ha_config(**data)
+    saved = database.get_ha_config()
     if role == "BACKUP":
         ha_manager.stop_sync()
         return {
             "status": "ok",
             "message": "HA configuration saved on BACKUP. SSH trust is set only from the MASTER.",
             "peer_hostkey": "",
+            "wan_interface": saved.get("wan_interface") or "",
+            "wan_virtual_ip": saved.get("wan_virtual_ip") or "",
+            "wan_virtual_ip_mask": saved.get("wan_virtual_ip_mask") or 24,
+            "virtual_ip": saved.get("virtual_ip") or "",
         }
 
     if role == "MASTER" and peer:
@@ -2966,11 +2981,16 @@ async def api_save_ha(request: Request):
             "HA configuration saved. SSH trust will retry on Apply/Sync (%s)"
             % trust_warn[:160]
         )
+    saved = database.get_ha_config()
     return {
         "status": "ok",
         "message": message,
         "peer_hostkey": data.get("peer_hostkey", ""),
         "trust_warning": trust_warn,
+        "wan_interface": saved.get("wan_interface") or "",
+        "wan_virtual_ip": saved.get("wan_virtual_ip") or "",
+        "wan_virtual_ip_mask": saved.get("wan_virtual_ip_mask") or 24,
+        "virtual_ip": saved.get("virtual_ip") or "",
     }
 
 

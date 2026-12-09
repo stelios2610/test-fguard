@@ -46,6 +46,19 @@ POLICY_SETTINGS = (
     "mail_alerts_auth",
     "ha_full_policy",
 )
+# Shared on both HA nodes (not role/priority/peer). Synced via ha-policy.json.
+HA_SHARED_KEYS = (
+    "interface",
+    "virtual_ip",
+    "virtual_ip_mask",
+    "wan_interface",
+    "wan_virtual_ip",
+    "wan_virtual_ip_mask",
+    "router_id",
+    "advert_interval",
+    "auth_pass",
+    "preempt",
+)
 _DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _IFACE = re.compile(r"^[A-Za-z0-9._:-]{1,15}$")
 _SID = re.compile(r"\bsid\s*:\s*(\d+)")
@@ -222,16 +235,21 @@ def rsync_excludes(full_policy):
 
 
 def build_policy(rules, nat_rules, aliases, settings, vlans=None, bov_tunnels=None,
-                 ssl_vpn=None, ssl_vpn_routes=None, vpn_users=None):
+                 ssl_vpn=None, ssl_vpn_routes=None, vpn_users=None, ha_shared=None):
     kept = {}
     for key in POLICY_SETTINGS:
         if key in (settings or {}):
             kept[key] = "1" if str(settings[key]) == "1" else str(settings[key])
+    shared = {}
+    for key in HA_SHARED_KEYS:
+        if ha_shared and key in ha_shared and ha_shared[key] is not None:
+            shared[key] = ha_shared[key]
     return {
         "rules": list(rules or []),
         "nat_rules": list(nat_rules or []),
         "aliases": list(aliases or []),
         "settings": kept,
+        "ha_shared": shared,
         "vlans": list(vlans or []),
         "bov_tunnels": list(bov_tunnels or []),
         "ssl_vpn": dict(ssl_vpn or {}),
@@ -273,6 +291,27 @@ def sanitize_policy(document):
     document["ssl_vpn"] = dict(ssl_vpn)
     document["ssl_vpn_routes"] = list(document.get("ssl_vpn_routes") or [])
     document["vpn_users"] = list(document.get("vpn_users") or [])
+    raw_shared = document.get("ha_shared") or {}
+    if raw_shared and not isinstance(raw_shared, dict):
+        raise ValueError("HA policy ha_shared block is invalid")
+    shared = {}
+    for key in HA_SHARED_KEYS:
+        if key not in raw_shared or raw_shared[key] is None:
+            continue
+        value = raw_shared[key]
+        if key in ("virtual_ip_mask", "wan_virtual_ip_mask", "router_id", "preempt"):
+            try:
+                shared[key] = int(value)
+            except (TypeError, ValueError):
+                continue
+        elif key == "advert_interval":
+            try:
+                shared[key] = float(value)
+            except (TypeError, ValueError):
+                continue
+        else:
+            shared[key] = str(value).strip()
+    document["ha_shared"] = shared
     return document
 
 
@@ -397,6 +436,8 @@ def custom_ifaces():
 
 def export_policy(directory):
     from db import database
+    ha_cfg = database.get_ha_config() or {}
+    ha_shared = {key: ha_cfg.get(key) for key in HA_SHARED_KEYS}
     document = build_policy(
         database.get_rules(),
         database.get_nat_rules(),
@@ -407,6 +448,7 @@ def export_policy(directory):
         ssl_vpn=database.get_ssl_vpn_config(),
         ssl_vpn_routes=database.get_ssl_vpn_routes(),
         vpn_users=database.get_vpn_users_for_ha(),
+        ha_shared=ha_shared,
     )
     path = os.path.join(directory, POLICY_NAME)
     with open(path, "w", encoding="utf-8") as handle:
