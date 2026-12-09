@@ -505,7 +505,7 @@ def ensure_root_key_login():
         return False
     conf = "/etc/ssh/sshd_config"
     drop_in_dir = "/etc/ssh/sshd_config.d"
-    drop_in = os.path.join(drop_in_dir, "99-fguard-ha.conf")
+    drop_in = os.path.join(drop_in_dir, "zz-fguard-ha.conf")
     changed = False
     try:
         if os.path.isfile(conf):
@@ -540,6 +540,13 @@ def ensure_root_key_login():
             with open(drop_in, "w", encoding="utf-8") as handle:
                 handle.write(desired)
             changed = True
+        old_drop_in = os.path.join(drop_in_dir, "99-fguard-ha.conf")
+        if os.path.isfile(old_drop_in):
+            try:
+                os.remove(old_drop_in)
+                changed = True
+            except OSError:
+                pass
         if changed:
             run(["systemctl", "reload", "ssh"], timeout=20)
             run(["systemctl", "reload", "sshd"], timeout=20)
