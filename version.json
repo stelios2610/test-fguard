@@ -1,5 +1,6 @@
 {
   "changelog": [
+    "OTA check picks the newest trusted mirror so a stale jsDelivr cache cannot hide a newer update.",
     "HA can float a WAN Virtual IP for inbound VPN and ISP port forwards after failover.",
     "HA failover no longer runs netplan apply \u2014 that removed the node LAN IP and left only the VIP.",
     "OTA check uses jsDelivr first so new versions appear even when GitHub raw CDN is stale.",
@@ -23,7 +24,7 @@
     "A firewall rule can leave one device out of Web Filter, Application Control, or both."
   ],
   "date": "2026-12-09",
-  "sha256": "3a1ea7c346ae06ee4e587230f9900812e7e682785a04ea501497f15ad502b8ce",
-  "url": "https://cdn.jsdelivr.net/gh/stelios2610/AegisGuard@main/fguard-1.0.84.zip",
-  "version": "1.0.84"
+  "sha256": "46f51ddb32122ece2188704e30d4711a4dc2331a92c0fa784361eb6c3ada6b5b",
+  "url": "https://cdn.jsdelivr.net/gh/stelios2610/AegisGuard@main/fguard-1.0.85.zip",
+  "version": "1.0.85"
 }

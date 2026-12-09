@@ -90,8 +90,13 @@ def _fetch(url):
 
 
 def fetch_trusted_manifest():
-    """Download version.json and version.json.sig. Refuse an unsigned manifest."""
+    """Download version.json and version.json.sig. Refuse an unsigned manifest.
+
+    Checks every mirror and keeps the newest trusted manifest. A stale CDN
+    (old version.json that still verifies) must not hide a newer raw mirror.
+    """
     errors = []
+    best = None  # (version_tuple, trusted, document, signature)
     for base in UPDATE_REPO_CANDIDATES:
         version_url = base + "/version.json"
         signature_url = version_url + ".sig"
@@ -104,9 +109,14 @@ def fetch_trusted_manifest():
                     "Refusing unsigned update. Publish version.json.sig next to version.json."
                 ) from exc
             signature = parse_signature(signature_bytes)
-            return manifest_trusted(document, signature), document, signature
+            trusted = manifest_trusted(document, signature)
+            ver = _version_tuple(trusted.get("version", "0.0.0"))
+            if best is None or ver > best[0]:
+                best = (ver, trusted, document, signature)
         except Exception as exc:
             errors.append("%s: %s" % (base.rsplit("/", 2)[-2], exc))
+    if best:
+        return best[1], best[2], best[3]
     raise RuntimeError("update check failed (%s)" % "; ".join(errors))
 
 
