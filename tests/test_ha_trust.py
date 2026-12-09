@@ -325,6 +325,9 @@ def test_failover_activates_vlan_and_vpn_on_master_only():
     assert "run_ha_hook" in source
     assert "network_manager.ensure_nat_rules" in source
     assert "refresh_for_wan_vip" in source
+    assert "ensure_wan_vip_on_active" in source
+    assert "reload_keepalived_config" in source
+    assert "AEGIS_HA_WAN" in source
     with open("core/ssl_vpn.py", "r", encoding="utf-8") as handle:
         ssl = handle.read()
     assert "multihome" in ssl

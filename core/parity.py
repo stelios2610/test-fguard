@@ -461,7 +461,9 @@ def import_policy_on_backup():
     """BACKUP nodes store ha-policy.json (rules, VLANs, VPN) without bringing services up.
 
     VLAN gateway IPs and VPN daemons stay down until this node becomes MASTER
-    and keepalived runs the notify activate path.
+    and keepalived runs the notify activate path. Shared WAN VIP settings are
+    written into ha_config; keepalived must be reloaded afterward so AEGIS_HA_WAN
+    exists before failover.
     """
     from db import database
     config = database.get_ha_config()

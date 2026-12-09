@@ -263,6 +263,107 @@ esac
 # keepalived service control
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def _resolve_wan_iface(cfg=None):
+    """WAN NIC for the floating VIP — DB, settings, then default route."""
+    cfg = cfg or database.get_ha_config() or {}
+    wan_iface = (cfg.get("wan_interface") or "").strip()
+    if wan_iface:
+        return wan_iface
+    wan_iface = (database.get_setting("wan_interface", "") or "").strip()
+    if wan_iface:
+        return wan_iface
+    try:
+        ok, out, _ = run(["ip", "route", "show", "default"], timeout=3)
+        tokens = (out or "").split()
+        if "dev" in tokens:
+            return tokens[tokens.index("dev") + 1]
+    except Exception:
+        pass
+    return ""
+
+
+def keepalived_has_wan_instance():
+    """True when keepalived.conf already contains the WAN VRRP block."""
+    try:
+        with open(KEEPALIVED_CONF, "r", encoding="utf-8") as handle:
+            text = handle.read()
+        return "AEGIS_HA_WAN" in text
+    except Exception:
+        return False
+
+
+def reload_keepalived_config():
+    """Rewrite keepalived.conf (incl. WAN VIP) and reload the daemon."""
+    if not IS_LINUX:
+        return False, "HA requires Linux"
+    cfg = database.get_ha_config() or {}
+    wan_vip = (cfg.get("wan_virtual_ip") or "").strip()
+    if wan_vip and not (cfg.get("wan_interface") or "").strip():
+        resolved = _resolve_wan_iface(cfg)
+        if resolved:
+            database.save_ha_config(wan_interface=resolved)
+    ok, msg = write_keepalived_config()
+    if not ok:
+        return False, msg
+    ok_r, out, err = run(["systemctl", "reload", "keepalived"], timeout=20)
+    if not ok_r:
+        ok_r, out, err = run(["systemctl", "restart", "keepalived"], timeout=30)
+    if not ok_r:
+        return False, err or out or "keepalived reload failed"
+    return True, "keepalived reloaded"
+
+
+def ensure_wan_vip_on_active():
+    """After becoming MASTER, make sure the WAN VIP is configured and present.
+
+    BACKUP often had LAN VRRP only — Sync wrote wan_virtual_ip into the DB but
+    keepalived.conf was never regenerated, so failover held LAN VIP and left
+    WAN VIP Not holding (inbound VPN/mail via ISP forward died).
+    """
+    if not IS_LINUX:
+        return False, "not linux"
+    cfg = database.get_ha_config() or {}
+    wan_vip = (cfg.get("wan_virtual_ip") or "").strip()
+    if not wan_vip:
+        return True, "no wan vip"
+    wan_iface = _resolve_wan_iface(cfg)
+    if not wan_iface:
+        return False, "WAN interface unknown for WAN VIP"
+    if not (cfg.get("wan_interface") or "").strip():
+        database.save_ha_config(wan_interface=wan_iface)
+    ok, msg = reload_keepalived_config()
+    if not ok:
+        database.add_log("WARN", details="HA WAN VIP keepalived reload: %s" % msg)
+    # Give VRRP a moment to place the address.
+    for _ in range(8):
+        ok_a, out_a, _ = run(["ip", "addr", "show"])
+        if wan_vip in (out_a or ""):
+            return True, "wan vip held"
+        time.sleep(0.4)
+    # Last resort: we already own the LAN VIP / became MASTER — pin WAN VIP
+    # so ISP forwards keep working even if the WAN VRRP instance was missing.
+    lan_vip = (cfg.get("virtual_ip") or "").strip()
+    ok_a, out_a, _ = run(["ip", "addr", "show"])
+    addrs = out_a or ""
+    # Only force-pin WAN VIP when this node already owns the LAN VIP (active).
+    if lan_vip and lan_vip not in addrs:
+        return False, "not active for wan vip"
+    wan_mask = int(cfg.get("wan_virtual_ip_mask") or 24)
+    run(["ip", "addr", "add", "%s/%s" % (wan_vip, wan_mask), "dev", wan_iface], timeout=10)
+    run([
+        "bash", "-lc",
+        "command -v arping >/dev/null && arping -c 2 -A -I %s %s || true" % (wan_iface, wan_vip),
+    ], timeout=10)
+    ok_a, out_a, _ = run(["ip", "addr", "show"])
+    if wan_vip in (out_a or ""):
+        database.add_log(
+            "WARN",
+            details="HA: forced WAN VIP %s on %s after failover" % (wan_vip, wan_iface),
+        )
+        return True, "wan vip forced"
+    return False, "wan vip still missing"
+
+
 def apply_ha():
     """Write config and reload keepalived (auto-installs if missing)."""
     if not IS_LINUX:
@@ -276,6 +377,11 @@ def apply_ha():
             database.save_ha_config(sync_enabled=1)
         if not (cfg.get("sync_peer") or "").strip() and (cfg.get("peer_ip") or "").strip():
             database.save_ha_config(sync_peer=(cfg.get("peer_ip") or "").strip())
+
+    if (cfg.get("wan_virtual_ip") or "").strip() and not (cfg.get("wan_interface") or "").strip():
+        resolved = _resolve_wan_iface(cfg)
+        if resolved:
+            database.save_ha_config(wan_interface=resolved)
 
     ok, msg = write_keepalived_config()
     if not ok:
@@ -397,6 +503,15 @@ def activate_failover_services():
     """Bring up VLANs and VPNs after this node becomes VRRP MASTER."""
     from core import bov_manager, network_manager, ssl_vpn
 
+    # WAN VIP must move with LAN VIP — regenerate keepalived if Sync only
+    # updated the DB and never rewrote AEGIS_HA_WAN on this BACKUP.
+    try:
+        ok_w, msg_w = ensure_wan_vip_on_active()
+        if not ok_w:
+            database.add_log("WARN", details="HA MASTER WAN VIP: %s" % msg_w)
+    except Exception as exc:
+        database.add_log("WARN", details="HA MASTER WAN VIP ensure failed: %s" % exc)
+
     try:
         # persist=False: never netplan-apply on failover — that stripped the
         # node LAN IP and left only the VIP (e.g. 10.16.0.254) on the NIC.
@@ -496,6 +611,19 @@ def demote_failover_services():
     """Standby / FAULT: drop VPN daemons and VLAN IPs so the active MASTER owns them."""
     from core import bov_manager, network_manager, ssl_vpn
 
+    # Drop a WAN VIP we may have force-added on promote; VRRP also clears its own.
+    try:
+        cfg = database.get_ha_config() or {}
+        wan_vip = (cfg.get("wan_virtual_ip") or "").strip()
+        wan_iface = _resolve_wan_iface(cfg)
+        wan_mask = int(cfg.get("wan_virtual_ip_mask") or 24)
+        if wan_vip and wan_iface:
+            run([
+                "ip", "addr", "del", "%s/%s" % (wan_vip, wan_mask), "dev", wan_iface,
+            ], timeout=10)
+    except Exception:
+        pass
+
     try:
         ssl_vpn.stop_server()
     except Exception:
@@ -556,10 +684,17 @@ def get_ha_status():
                 "WAN VIP is on this node — ISP port forward must target %s"
                 % wan_vip
             )
+        elif status["keepalived_active"] and not keepalived_has_wan_instance():
+            status["wan_vip_hint"] = (
+                "WAN VIP %s is in the database but keepalived has no AEGIS_HA_WAN "
+                "instance. Click Apply / Start HA on this node (Hyper-V: MAC "
+                "spoofing on WAN NIC)."
+                % wan_vip
+            )
         elif status["keepalived_active"]:
             status["wan_vip_hint"] = (
                 "WAN VIP is configured but not held here. ISP forward to %s "
-                "will drop until MASTER shows Holding (Hyper-V: enable MAC "
+                "will drop until this node shows Holding (Hyper-V: enable MAC "
                 "address spoofing on the WAN NIC)."
                 % wan_vip
             )
@@ -1126,8 +1261,10 @@ def ssh_reload_command(peer_ip):
         "cd \"$ROOT\" && "
         "python3 -c \"from core.parity import import_policy_on_backup; "
         "from core import rules_engine, network_manager; "
+        "from core import ha_manager; "
         "ok=import_policy_on_backup(); "
-        "(rules_engine.sync_all_rules(), network_manager.ensure_nat_rules()) if ok else None\"; "
+        "(rules_engine.sync_all_rules(), network_manager.ensure_nat_rules(), "
+        "ha_manager.reload_keepalived_config()) if ok else None\"; "
         "systemctl reload aegisguard 2>/dev/null || "
         "systemctl reload fguard 2>/dev/null || "
         "systemctl restart aegisguard 2>/dev/null || "
