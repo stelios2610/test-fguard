@@ -226,6 +226,8 @@ def rsync_excludes(full_policy):
         "build/iso-work",
         "build/*.iso",
         "license-private.pem",
+        "license.key",
+        "licenses.csv",
         "updates",
         "data/blocklist.txt",
         # Always local: HA role, password, license, and node identity stay on each box.

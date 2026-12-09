@@ -63,7 +63,23 @@ def write_keepalived_config():
         if wan_iface:
             database.save_ha_config(wan_interface=wan_iface)
     router_id   = int(cfg.get("router_id", 51) or 51)
-    priority    = cfg.get("priority", 100)
+    try:
+        priority = int(cfg.get("priority") or (100 if role == "MASTER" else 90))
+    except (TypeError, ValueError):
+        priority = 100 if role == "MASTER" else 90
+    # Keep MASTER above BACKUP even if the GUI saved inverted priorities.
+    if role == "MASTER" and priority < 100:
+        priority = 100
+        try:
+            database.save_ha_config(priority=priority)
+        except Exception:
+            pass
+    elif role == "BACKUP" and priority > 90:
+        priority = 90
+        try:
+            database.save_ha_config(priority=priority)
+        except Exception:
+            pass
     advert      = cfg.get("advert_interval", 1)
     auth_pass   = (cfg.get("auth_pass") or "").strip()
     preempt     = "preempt" if cfg.get("preempt", 1) else "nopreempt"
@@ -197,6 +213,18 @@ exit 1
 
 def _write_notify_script():
     """Write the VRRP state-change notification script."""
+    import re
+    wan_iface = (_resolve_wan_iface() or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._:-]+", wan_iface or ""):
+        wan_iface = ""
+    if wan_iface:
+        nat_line = (
+            "iptables -t nat -A POSTROUTING -o %s -j MASQUERADE 2>/dev/null || true"
+            % wan_iface
+        )
+    else:
+        # activate_failover_services -> ensure_nat_rules uses settings WAN NIC
+        nat_line = "true"
     script = """#!/bin/bash
 # FGUARD VRRP notify script
 # Called by keepalived on state change
@@ -210,7 +238,7 @@ ROOT=/opt/fguard
 [ -L /opt/fguard ] && ROOT=/opt/fguard
 
 start_firewall() {
-    if systemctl list-unit-files aegisguard.service >/dev/null 2>&1 && \
+    if systemctl list-unit-files aegisguard.service >/dev/null 2>&1 && \\
        systemctl is-enabled --quiet aegisguard 2>/dev/null; then
         systemctl start aegisguard 2>/dev/null || true
     else
@@ -239,8 +267,8 @@ case "$STATE" in
         # We became master — firewall, VLANs, and VPNs come up here
         start_firewall
         systemctl start dnsmasq 2>/dev/null
-        # Re-apply NAT masquerade
-        iptables -t nat -A POSTROUTING -o eth0 -j MASQUERADE 2>/dev/null || true
+        # Re-apply NAT masquerade on the configured WAN NIC (not hard-coded eth0)
+        %s
         run_ha_hook activate_failover_services
         ;;
     BACKUP)
@@ -250,7 +278,7 @@ case "$STATE" in
         run_ha_hook demote_failover_services
         ;;
 esac
-"""
+""" % nat_line
     try:
         with open(NOTIFY_SCRIPT, "w") as f:
             f.write(script)
