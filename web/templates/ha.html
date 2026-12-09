@@ -36,7 +36,7 @@
         </div>
       </div>
     </div>
-    <p class="text-muted">Policy clone: the backup keeps its own role, password, and license, and receives the master’s rules, NAT, groups, and traffic policy. Only the MASTER sets up SSH trust and pushes policy. The BACKUP never initiates SSH trust. Apply/Start on MASTER turns full policy sync on and pushes once to the peer. Clients should use the Virtual IP only.</p>
+    <p class="text-muted">Policy clone: the backup keeps its own role, password, and license, and receives the master’s rules, NAT, groups, traffic policy, VLANs, and VPN (SSL / WireGuard / site-to-site). VLAN IPs and VPN services start only when a node becomes MASTER. Only the MASTER sets up SSH trust and pushes policy. Apply/Start on MASTER turns full policy sync on and pushes once to the peer. Clients should use the Virtual IP only.</p>
     <div style="display:flex;gap:16px;flex-wrap:wrap;margin:10px 0 12px">
       <div>
         <div class="text-muted" style="font-size:11px">POLICY CLONE</div>

@@ -85,14 +85,14 @@ if _IS_LINUX:
     except Exception:
         pass
 
-# Re-apply BOV tunnels after power outage / restart
+# Re-apply BOV tunnels after power outage / restart — only on the active HA node
 if _IS_LINUX:
     try:
-        bov_manager.restore_tunnels_on_boot()
-    except Exception:
-        pass
-    try:
-        bov_manager.refresh_live_status()
+        if ha_manager.is_active_node():
+            bov_manager.restore_tunnels_on_boot()
+            bov_manager.refresh_live_status()
+        else:
+            ha_manager.demote_failover_services()
     except Exception:
         pass
 
