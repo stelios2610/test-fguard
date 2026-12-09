@@ -2914,7 +2914,14 @@ async def api_save_ha(request: Request):
     auth_pass = (data.get("auth_pass") or "").strip()
     discovered = False
     trust_msg = ""
-    if peer:
+    if role == "BACKUP":
+        # Backup never initiates SSH trust or host-key discovery. It only
+        # accepts the master's public key via /api/ha/trust when the master Saves.
+        data["sync_enabled"] = 0
+        data["peer_hostkey"] = ""
+        if not data.get("priority") or int(data.get("priority") or 0) >= 100:
+            data["priority"] = 90
+    elif peer:
         try:
             if role == "MASTER":
                 data["peer_hostkey"], trust_msg = ha_manager.ensure_peer_ssh_access(
@@ -2922,8 +2929,8 @@ async def api_save_ha(request: Request):
                 )
                 discovered = True
             else:
-                data["peer_hostkey"] = ha_manager.ensure_peer_host_key(peer, key)
-                discovered = not bool(key)
+                if key:
+                    data["peer_hostkey"] = " ".join(ha_manager.parse_host_key(key))
         except ValueError as exc:
             raise HTTPException(400, str(exc))
     elif key:
@@ -2932,8 +2939,12 @@ async def api_save_ha(request: Request):
         except ValueError as exc:
             raise HTTPException(400, str(exc))
     database.save_ha_config(**data)
+    if role == "BACKUP":
+        ha_manager.stop_sync()
     message = "HA configuration saved"
-    if role == "MASTER" and peer and trust_msg:
+    if role == "BACKUP":
+        message = "HA configuration saved on BACKUP. SSH trust is set only from the MASTER."
+    elif role == "MASTER" and peer and trust_msg:
         message = "HA configuration saved. %s" % trust_msg
     elif discovered and peer:
         message = "HA configuration saved. Peer SSH host key was read from %s" % peer

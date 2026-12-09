@@ -213,9 +213,9 @@ def rsync_excludes(full_policy):
         "license-private.pem",
         "updates",
         "data/blocklist.txt",
+        # Always local: HA role, password, license, and node identity stay on each box.
+        "firewall.db",
     ]
-    if full_policy:
-        names.append("firewall.db")
     return names
 
 

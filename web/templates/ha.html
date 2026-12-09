@@ -36,7 +36,7 @@
         </div>
       </div>
     </div>
-    <p class="text-muted">Policy clone: the backup keeps its own role, password, and license, and receives the master’s rules, NAT, groups, and traffic policy. On MASTER Save, SSH trust is set up automatically with the shared Auth Password. Apply/Start turns full policy sync on, starts session sync when conntrackd is available, and pushes once to the peer. Clients should use the Virtual IP only.</p>
+    <p class="text-muted">Policy clone: the backup keeps its own role, password, and license, and receives the master’s rules, NAT, groups, and traffic policy. Only the MASTER sets up SSH trust and pushes policy. The BACKUP never initiates SSH trust. Apply/Start on MASTER turns full policy sync on and pushes once to the peer. Clients should use the Virtual IP only.</p>
     <div style="display:flex;gap:16px;flex-wrap:wrap;margin:10px 0 12px">
       <div>
         <div class="text-muted" style="font-size:11px">POLICY CLONE</div>
@@ -116,8 +116,8 @@
     </div>
     <div class="form-group">
       <label class="form-label">Peer SSH host key <span class="text-muted">(optional)</span></label>
-      <textarea class="form-control font-mono" id="ha-hostkey" rows="3" placeholder="Leave empty — Save sets host key and SSH login automatically">{{ ha.peer_hostkey or '' }}</textarea>
-      <div class="text-muted" style="font-size:11px">Leave empty on MASTER Save. The master reads the backup host key and installs SSH login using the shared Auth Password. No ssh-copy-id.</div>
+      <textarea class="form-control font-mono" id="ha-hostkey" rows="3" placeholder="MASTER only — leave empty on Save">{{ ha.peer_hostkey or '' }}</textarea>
+      <div class="text-muted" style="font-size:11px">MASTER only. Leave empty on MASTER Save — it reads the backup host key and installs SSH login with the Auth Password. On BACKUP leave this empty; the backup never sets up SSH trust.</div>
     </div>
     <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:12px">
       <input type="checkbox" id="ha-preempt" {% if ha.preempt %}checked{% endif %}>

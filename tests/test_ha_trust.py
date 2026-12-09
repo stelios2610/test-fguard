@@ -147,3 +147,15 @@ def test_ha_enables_root_key_login_for_sync():
         install = handle.read()
     assert "PermitRootLogin prohibit-password" in install
     assert "PermitRootLogin no" not in install
+
+
+def test_ssh_trust_and_sync_are_master_only():
+    with open("core/ha_manager.py", "r", encoding="utf-8") as handle:
+        source = handle.read()
+    assert 'Only the MASTER node sets up SSH trust to the backup' in source
+    assert 'Only the MASTER node pushes policy to the peer' in source
+    with open("web/api.py", "r", encoding="utf-8") as handle:
+        api = handle.read()
+    assert 'data["sync_enabled"] = 0' in api
+    assert 'data["peer_hostkey"] = ""' in api
+    assert "SSH trust is set only from the MASTER" in api

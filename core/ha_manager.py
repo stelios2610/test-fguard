@@ -386,8 +386,10 @@ def stop_sync():
 
 
 def sync_now():
-    """Perform immediate config sync to peer."""
+    """Perform immediate config sync to peer. MASTER only."""
     cfg = database.get_ha_config()
+    if (cfg.get("role") or "") != "MASTER":
+        return False, "Only the MASTER node pushes policy to the peer"
     peer = (cfg.get("sync_peer") or cfg.get("peer_ip") or "").strip()
     if not peer:
         return False, "No sync peer configured"
@@ -684,7 +686,10 @@ def peer_ssh_ready(peer_ip, timeout=8):
 
 
 def ensure_peer_ssh_access(peer_ip, auth_pass="", host_key=""):
-    """Discover the peer host key and install SSH login trust from MASTER."""
+    """Discover the peer host key and install SSH login trust. MASTER only."""
+    cfg = database.get_ha_config() or {}
+    if (cfg.get("role") or "") != "MASTER":
+        raise ValueError("Only the MASTER node sets up SSH trust to the backup")
     peer = (peer_ip or "").strip()
     key = ensure_peer_host_key(peer, host_key)
     write_known_hosts(peer, key)
@@ -744,11 +749,13 @@ def _do_sync(peer_ip):
     """
     if not IS_LINUX:
         return False, "Sync requires Linux"
+    cfg = database.get_ha_config()
+    if (cfg.get("role") or "") != "MASTER":
+        return False, "Only the MASTER node pushes policy to the peer"
     try:
         ipaddress.ip_address((peer_ip or "").strip())
     except ValueError:
         return False, "HA peer must be an IP address"
-    cfg = database.get_ha_config()
     host_key = (cfg.get("peer_hostkey") or "").strip()
     auth_pass = (cfg.get("auth_pass") or "").strip()
     try:
