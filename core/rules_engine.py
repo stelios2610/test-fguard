@@ -704,6 +704,15 @@ def sync_all_rules():
     _install_forward_policy(bool(outgoing), wan)
     for rule in outgoing:
         results.append((rule["name"], True, "Outgoing"))
+    # Firewall sync must not leave SSL VPN clients connected-but-blackholed.
+    try:
+        from core import ssl_vpn
+        cfg = database.get_ssl_vpn_config() or {}
+        running = (cfg.get("status") or "") == "Running" or ssl_vpn.get_server_status() == "Running"
+        if running or ssl_vpn.is_pki_initialized():
+            ssl_vpn.ensure_ssl_vpn_datapath()
+    except Exception:
+        pass
     return results
 
 

@@ -149,12 +149,12 @@ if _IS_LINUX:
     except Exception:
         pass
 
-# Re-apply SSL VPN internet NAT rules on startup (needed on new servers)
+# Re-apply SSL VPN FORWARD/NAT + push routes on startup (connected clients
+# otherwise come up with a tunnel and no path to LAN/internet).
 if _IS_LINUX:
     try:
-        _ssl_cfg = database.get_ssl_vpn_config()
-        if _ssl_cfg and _ssl_cfg.get("redirect_gateway", 1) and ssl_vpn.is_pki_initialized():
-            ssl_vpn.apply_vpn_internet_nat()
+        if ssl_vpn.is_pki_initialized():
+            ssl_vpn.ensure_ssl_vpn_datapath()
     except Exception:
         pass
 
@@ -2518,7 +2518,13 @@ async def api_save_ssl_config(request: Request):
     database.save_ssl_vpn_config(**data)
     ssl_vpn.write_server_config()
     import threading
-    threading.Thread(target=ssl_vpn.reload_systemd_server, daemon=True).start()
+    def _reload_ssl():
+        ssl_vpn.reload_systemd_server()
+        try:
+            ssl_vpn.ensure_ssl_vpn_datapath()
+        except Exception:
+            pass
+    threading.Thread(target=_reload_ssl, daemon=True).start()
     return {"status": "ok"}
 
 @app.post("/api/vpn/ssl/setup")

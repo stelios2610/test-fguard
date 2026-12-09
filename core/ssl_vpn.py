@@ -282,7 +282,11 @@ def ensure_wan_input_allow():
 
 
 def refresh_for_wan_vip():
-    """Rewrite OpenVPN with multihome after WAN VIP is held (HA cluster only)."""
+    """Rewrite OpenVPN with multihome after WAN VIP is held (HA cluster only).
+
+    Does not run a full firewall sync — that left SSL clients connected with
+    no LAN/internet path. Only VIP listen + client datapath are restored.
+    """
     if not _ha_wan_vip_active():
         return False, "HA WAN VIP not configured"
     cfg = database.get_ssl_vpn_config() or {}
@@ -294,14 +298,10 @@ def refresh_for_wan_vip():
         return False, msg
     ensure_wan_input_allow()
     if IS_LINUX:
-        try:
-            from core import rules_engine
-            rules_engine.sync_all_rules()
-        except Exception:
-            pass
-        ensure_wan_input_allow()
+        ensure_ssl_vpn_datapath()
         if not reload_systemd_server()[0]:
             return start_server()
+        ensure_ssl_vpn_datapath()
         return True, "SSL VPN refreshed for WAN VIP"
     return True, msg
 
@@ -321,7 +321,7 @@ def start_server():
 
     if IS_LINUX:
         write_auth_script()
-        apply_vpn_internet_nat()
+        ensure_ssl_vpn_datapath()
         if _ha_wan_vip_active():
             ensure_wan_input_allow()
         _kill_orphan_openvpn()
@@ -332,6 +332,7 @@ def start_server():
             )
             _server_status = "Running"
             database.save_ssl_vpn_config(status="Running")
+            ensure_ssl_vpn_datapath()
             database.add_log("INFO", details="SSL VPN server started")
             return True, "SSL VPN started (systemd)"
         except Exception as e:
@@ -442,12 +443,17 @@ def apply_vpn_internet_nat():
     wan_if = _get_wan_if()
     vpn_net = _vpn_cidr()
     # Remove first (idempotent), then re-add
+    run(["iptables", "-D", "FORWARD", "-i", "tun0", "-j", "ACCEPT"])
+    run(["iptables", "-D", "FORWARD", "-o", "tun0", "-j", "ACCEPT"])
     run(["iptables", "-D", "FORWARD", "-i", "tun0", "-o", wan_if, "-j", "ACCEPT"])
     run(["iptables", "-D", "FORWARD", "-i", wan_if, "-o", "tun0",
          "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"])
     run(["iptables", "-t", "nat", "-D", "POSTROUTING", "-s", vpn_net, "-o", wan_if, "-j", "MASQUERADE"])
-    run(["iptables", "-I", "FORWARD", "1", "-i", "tun0", "-o", wan_if, "-j", "ACCEPT"])
-    run(["iptables", "-I", "FORWARD", "2", "-i", wan_if, "-o", "tun0",
+    # Broad tun accepts first so LAN + internet work even if FGUARD_POLICY is late.
+    run(["iptables", "-I", "FORWARD", "1", "-i", "tun0", "-j", "ACCEPT"])
+    run(["iptables", "-I", "FORWARD", "2", "-o", "tun0", "-j", "ACCEPT"])
+    run(["iptables", "-I", "FORWARD", "3", "-i", "tun0", "-o", wan_if, "-j", "ACCEPT"])
+    run(["iptables", "-I", "FORWARD", "4", "-i", wan_if, "-o", "tun0",
          "-m", "state", "--state", "ESTABLISHED,RELATED", "-j", "ACCEPT"])
     run(["iptables", "-t", "nat", "-A", "POSTROUTING", "-s", vpn_net, "-o", wan_if, "-j", "MASQUERADE"])
     try:
@@ -456,6 +462,35 @@ def apply_vpn_internet_nat():
     except Exception:
         pass
     run(["netfilter-persistent", "save"])
+
+
+def ensure_ssl_vpn_datapath():
+    """Restore FORWARD/NAT/push-route rules so a connected SSL client can reach LAN/internet.
+
+    Safe after firewall sync or HA promote. Does not rewrite OpenVPN config or
+    touch mail DNAT / IPsec beyond pin_ipsec_nat_rules inside the helpers.
+    """
+    if not IS_LINUX:
+        return False, "not linux"
+    cfg = database.get_ssl_vpn_config() or {}
+    if not cfg:
+        return False, "no ssl vpn config"
+    try:
+        run(["sysctl", "-w", "net.ipv4.ip_forward=1"], timeout=5)
+    except Exception:
+        pass
+    apply_vpn_internet_nat()
+    for route in database.get_ssl_vpn_routes() or []:
+        if not route.get("enabled", 1):
+            continue
+        network = (route.get("network") or "").strip()
+        netmask = (route.get("netmask") or "").strip()
+        if network and netmask:
+            try:
+                apply_push_route_rules(network, netmask)
+            except Exception:
+                pass
+    return True, "ssl vpn datapath ok"
 
 
 def _get_lan_ip() -> str:
@@ -489,6 +524,11 @@ def apply_push_route_rules(network: str, netmask: str):
         return
     cidr = f"{network}/{_netmask_to_cidr(netmask)}"
     vpn_net = _vpn_cidr()
+    # Idempotent — ensure_ssl_vpn_datapath may re-run after every firewall sync.
+    run(["iptables", "-D", "FORWARD", "-i", "tun0", "-d", cidr, "-j", "ACCEPT"])
+    run(["iptables", "-D", "FORWARD", "-s", cidr, "-o", "tun0", "-j", "ACCEPT"])
+    run(["iptables", "-t", "nat", "-D", "POSTROUTING",
+         "-s", vpn_net, "-d", cidr, "-j", "MASQUERADE"])
     run(["iptables", "-I", "FORWARD", "-i", "tun0", "-d", cidr, "-j", "ACCEPT"])
     run(["iptables", "-I", "FORWARD", "-s", cidr, "-o", "tun0", "-j", "ACCEPT"])
     ipsec_peer = False
