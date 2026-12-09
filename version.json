@@ -3,10 +3,14 @@
     "Fix dual systemd units (fguard+aegisguard) that started two web processes and caused 502/Internal Server Error.",
     "OTA/install: single service unit with Alias \u2014 never two ExecStart on :8888.",
     "HA demote kills stuck promote so SQLite is not locked/corrupted after failover.",
-    "SQLite busy_timeout + WAL for safer concurrent web/HA access."
+    "SQLite busy_timeout + WAL for safer concurrent web/HA access.",
+    "SSL VPN auth: open DB as nobody with mode=ro&immutable=1 (fixes AUTH fail on WAL).",
+    "SSL VPN auth: case-insensitive username + prefer venv python for bcrypt.",
+    "HA sync: do not restart peer web every interval (fixes backup :8080 502 loop).",
+    "HA WAN VRRP: unicast peer support to avoid WAN VIP split-brain."
   ],
   "date": "2026-12-09",
-  "sha256": "a5e306d77aa52f76fc81410892bcd54e222336720e9ba25972425d8e3a5938e5",
+  "sha256": "493ac7e014b6056f1e943266720840e306bab39a099efe232c36bff6a3da067b",
   "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.99.zip",
   "version": "1.0.99"
 }

@@ -1447,10 +1447,7 @@ def ssh_reload_command(peer_ip):
         "ok=import_policy_on_backup(); "
         "(rules_engine.sync_all_rules(), network_manager.ensure_nat_rules(), "
         "ha_manager.reload_keepalived_config()) if ok else None\"; "
-        "systemctl reload aegisguard 2>/dev/null || "
-        "systemctl reload fguard 2>/dev/null || "
-        "systemctl restart aegisguard 2>/dev/null || "
-        "systemctl restart fguard 2>/dev/null || true"
+        "true  # do not restart peer web — was causing backup 502 every sync"
     )
     return [
         "ssh",

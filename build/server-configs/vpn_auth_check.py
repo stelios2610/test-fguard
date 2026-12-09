@@ -18,15 +18,19 @@ except ImportError:
 
 
 def _open_db():
-    """Read-only. OpenVPN runs this as nobody and must not need a write lock."""
+    """Read-only. OpenVPN runs this as nobody; WAL DBs need immutable=1."""
     last_error = None
     for path in CANDIDATES:
         if not os.path.isfile(path):
             continue
-        try:
-            return sqlite3.connect("file:" + path + "?mode=ro", uri=True)
-        except Exception as exc:
-            last_error = exc
+        for uri in (
+            "file:" + path + "?mode=ro&immutable=1",
+            "file:" + path + "?mode=ro",
+        ):
+            try:
+                return sqlite3.connect(uri, uri=True)
+            except Exception as exc:
+                last_error = exc
     if last_error:
         raise last_error
     raise FileNotFoundError("vpn database")
@@ -40,7 +44,7 @@ try:
 
     conn = _open_db()
     row = conn.execute(
-        "SELECT password_hash, enabled FROM vpn_users WHERE username=?",
+        "SELECT password_hash, enabled FROM vpn_users WHERE username=? COLLATE NOCASE",
         (username,),
     ).fetchone()
     conn.close()

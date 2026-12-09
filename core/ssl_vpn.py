@@ -191,8 +191,10 @@ def write_auth_script():
     script = """#!/bin/bash
 # FGUARD SSL VPN auth script
 # Called by OpenVPN via-file: $1 = temp file with username/password
-
-/usr/bin/python3 /etc/fguard/vpn_auth_check.py "$1"
+PY=/usr/bin/python3
+[ -x /opt/aegisguard/venv/bin/python ] && PY=/opt/aegisguard/venv/bin/python
+[ -x /opt/fguard/venv/bin/python ] && PY=/opt/fguard/venv/bin/python
+exec "$PY" /etc/fguard/vpn_auth_check.py "$1"
 """
     auth_script = "/etc/fguard/vpn-auth.sh"
     auth_check = "/etc/fguard/vpn_auth_check.py"
@@ -203,7 +205,7 @@ def write_auth_script():
             auth_check_code = handle.read()
     except Exception:
         auth_check_code = ""
-    if "mode=ro" not in auth_check_code:
+    if "immutable=1" not in auth_check_code:
         return False, "Auth check source is missing"
     try:
         os.makedirs("/etc/fguard", exist_ok=True)
