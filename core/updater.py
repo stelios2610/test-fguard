@@ -18,15 +18,15 @@ LOCAL_VERSION_FILE = os.path.join(BASE_DIR, "version.json")
 UPDATES_DIR = os.path.join(BASE_DIR, "updates")
 PENDING_DIR = os.path.join(UPDATES_DIR, "pending")
 
-# AegisGuard jsDelivr is the source of truth. Raw GitHub can lag for many minutes
-# and briefly advertise an older push (e.g. 1.0.92) after we republish 1.0.90 —
-# never let a stale higher raw version override CDN. Other mirrors are fallback
-# only when the primary CDN fetch fails. UPDATE-FGUARD path is case-sensitive.
+# Primary: GitHub raw AegisGuard (cdn.jsdelivr.net @main has been stuck on old
+# version.json even after purge). Fastly jsDelivr next; generic cdn.jsdelivr last.
+# Fallbacks only if primary fails. UPDATE-FGUARD path is case-sensitive.
 UPDATE_REPO_CANDIDATES = (
-    "https://cdn.jsdelivr.net/gh/stelios2610/AegisGuard@main",
-    "https://cdn.jsdelivr.net/gh/stelios2610/Updates-FGUARD@main",
     "https://raw.githubusercontent.com/stelios2610/AegisGuard/main",
+    "https://fastly.jsdelivr.net/gh/stelios2610/AegisGuard@main",
+    "https://cdn.jsdelivr.net/gh/stelios2610/AegisGuard@main",
     "https://raw.githubusercontent.com/stelios2610/Updates-FGUARD/main",
+    "https://fastly.jsdelivr.net/gh/stelios2610/Updates-FGUARD@main",
 )
 UPDATE_REPO_RAW = UPDATE_REPO_CANDIDATES[0]
 VERSION_URL = f"{UPDATE_REPO_RAW}/version.json"
