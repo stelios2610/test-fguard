@@ -1,8 +1,9 @@
 {
-  "version": "1.0.80",
+  "version": "1.0.81",
   "date": "2026-12-09",
   "product": "FGUARD",
   "changelog": [
+    "Fix OTA check URL: UPDATE-FGUARD raw path is case-sensitive, so the update list works again.",
     "HA notify is rewritten on OTA so BACKUP failover starts VLAN/VPN without re-Apply; activate forces every enabled tunnel and SSL VPN up.",
     "HA policy clone includes VLAN definitions and VPN tunnels/users/keys; firewall.db role and license stay local.",
     "HA SSH trust now waits for the backup sshd to finish restarting after PermitRootLogin is fixed, and surfaces the real SSH error if login still fails.",
