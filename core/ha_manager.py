@@ -55,7 +55,10 @@ def write_keepalived_config():
     iface       = cfg.get("interface", "eth1")
     vip         = cfg.get("virtual_ip", "")
     vip_mask    = cfg.get("virtual_ip_mask", 24)
-    router_id   = cfg.get("router_id", 51)
+    wan_iface   = (cfg.get("wan_interface") or "").strip()
+    wan_vip     = (cfg.get("wan_virtual_ip") or "").strip()
+    wan_mask    = int(cfg.get("wan_virtual_ip_mask") or 24)
+    router_id   = int(cfg.get("router_id", 51) or 51)
     priority    = cfg.get("priority", 100)
     advert      = cfg.get("advert_interval", 1)
     auth_pass   = (cfg.get("auth_pass") or "").strip()
@@ -65,10 +68,55 @@ def write_keepalived_config():
         return False, "Virtual IP is required"
     if not auth_pass or auth_pass == DEFAULT_VRRP_PASSWORD:
         return False, "Set a VRRP auth password on both nodes before starting HA"
+    if wan_vip and not wan_iface:
+        return False, "WAN interface is required when WAN Virtual IP is set"
+    if wan_vip:
+        try:
+            ipaddress.ip_address(wan_vip)
+        except ValueError:
+            return False, "WAN Virtual IP must be an IPv4 address"
+        if wan_mask < 1 or wan_mask > 32:
+            return False, "WAN VIP prefix must be 1-32"
+        wan_rid = router_id + 1
+        if wan_rid > 255:
+            wan_rid = max(1, router_id - 1)
+        if wan_rid == router_id:
+            return False, "Cannot derive a second VRRP router id for WAN VIP"
 
-    os.makedirs("/etc/keepalived", exist_ok=True)
+    for path in (KEEPALIVED_CONF, CHECK_SCRIPT, NOTIFY_SCRIPT):
+        directory = os.path.dirname(path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
     _write_check_script()
     _write_notify_script()
+
+    wan_block = ""
+    if wan_vip and wan_iface:
+        # Second VRRP instance on WAN — shared external IP for inbound VPN.
+        # Notify stays on the LAN instance only so activate/demote runs once.
+        wan_block = f"""
+vrrp_instance AEGIS_HA_WAN {{
+    state {role}
+    interface {wan_iface}
+    virtual_router_id {wan_rid}
+    priority {priority}
+    advert_int {advert}
+    {preempt}
+
+    authentication {{
+        auth_type PASS
+        auth_pass {auth_pass[:8]}
+    }}
+
+    virtual_ipaddress {{
+        {wan_vip}/{wan_mask}
+    }}
+
+    track_script {{
+        chk_fguard
+    }}
+}}
+"""
 
     conf = f"""# FGUARD HA — keepalived config
 # Generated: {datetime.now().isoformat()}
@@ -111,6 +159,7 @@ vrrp_instance AEGIS_HA {{
 
     notify "{NOTIFY_SCRIPT}"
 }}
+{wan_block}
 """
 
     try:
@@ -441,6 +490,7 @@ def get_ha_status():
         "keepalived_active": False,
         "current_role": "unknown",
         "virtual_ip_held": False,
+        "wan_virtual_ip_held": False,
         "peer_reachable": False,
         "peer_latency_ms": 0,
         "full_policy": database.get_setting("ha_full_policy", "0") == "1",
@@ -460,16 +510,20 @@ def get_ha_status():
     # Check if we hold the VIP
     cfg = database.get_ha_config()
     vip = cfg.get("virtual_ip", "")
+    wan_vip = (cfg.get("wan_virtual_ip") or "").strip()
+    ok2, out2, _ = run(["ip", "addr", "show"])
+    addrs = out2 or ""
     if vip:
-        ok2, out2, _ = run(["ip", "addr", "show"])
-        status["virtual_ip_held"] = vip in out2
+        status["virtual_ip_held"] = vip in addrs
+    if wan_vip:
+        status["wan_virtual_ip_held"] = wan_vip in addrs
 
     # Detect current role from keepalived state
     ok3, state_out, _ = run(["bash", "-c",
         "journalctl -u keepalived -n 20 --no-pager 2>/dev/null | grep -oE 'MASTER|BACKUP|FAULT' | tail -1"])
     if ok3 and state_out.strip():
         status["current_role"] = state_out.strip()
-    elif status["virtual_ip_held"]:
+    elif status["virtual_ip_held"] or status["wan_virtual_ip_held"]:
         status["current_role"] = "MASTER"
     else:
         status["current_role"] = cfg.get("role", "unknown")

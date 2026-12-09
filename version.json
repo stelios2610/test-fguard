@@ -1,5 +1,6 @@
 {
   "changelog": [
+    "HA can float a WAN Virtual IP for inbound VPN and ISP port forwards after failover.",
     "HA failover no longer runs netplan apply \u2014 that removed the node LAN IP and left only the VIP.",
     "OTA check uses jsDelivr first so new versions appear even when GitHub raw CDN is stale.",
     "Fix OTA check URL: UPDATE-FGUARD raw path is case-sensitive, so the update list works again.",
@@ -22,7 +23,7 @@
     "A firewall rule can leave one device out of Web Filter, Application Control, or both."
   ],
   "date": "2026-12-09",
-  "sha256": "8ba8653dda37c5c02b483d4a5696e1fb2f77af17ed8b942d1bb3a62eaf014a5d",
-  "url": "https://cdn.jsdelivr.net/gh/stelios2610/AegisGuard@main/fguard-1.0.83.zip",
-  "version": "1.0.83"
+  "sha256": "3a1ea7c346ae06ee4e587230f9900812e7e682785a04ea501497f15ad502b8ce",
+  "url": "https://cdn.jsdelivr.net/gh/stelios2610/AegisGuard@main/fguard-1.0.84.zip",
+  "version": "1.0.84"
 }

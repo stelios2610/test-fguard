@@ -185,6 +185,70 @@ def test_ssh_trust_and_sync_are_master_only():
     assert "trust_warning" in api
 
 
+def test_wan_vip_writes_second_vrrp_instance(tmp_path, monkeypatch):
+    from core import ha_manager
+
+    conf = tmp_path / "keepalived.conf"
+    monkeypatch.setattr(ha_manager, "KEEPALIVED_CONF", str(conf))
+    monkeypatch.setattr(ha_manager, "CHECK_SCRIPT", str(tmp_path / "check.sh"))
+    monkeypatch.setattr(ha_manager, "NOTIFY_SCRIPT", str(tmp_path / "notify.sh"))
+    monkeypatch.setattr(ha_manager, "IS_LINUX", True)
+    monkeypatch.setattr(
+        ha_manager.database,
+        "get_ha_config",
+        lambda: {
+            "enabled": 1,
+            "role": "MASTER",
+            "interface": "eth1",
+            "virtual_ip": "10.16.0.254",
+            "virtual_ip_mask": 24,
+            "wan_interface": "eth0",
+            "wan_virtual_ip": "192.168.1.254",
+            "wan_virtual_ip_mask": 24,
+            "router_id": 51,
+            "priority": 100,
+            "advert_interval": 1,
+            "auth_pass": "secret12",
+            "preempt": 1,
+        },
+    )
+    ok, _ = ha_manager.write_keepalived_config()
+    assert ok is True
+    text = conf.read_text()
+    assert "AEGIS_HA_WAN" in text
+    assert "192.168.1.254/24" in text
+    assert "interface eth0" in text
+    assert "virtual_router_id 52" in text
+    assert text.count('notify "') == 1
+
+
+def test_wan_vip_requires_wan_interface(tmp_path, monkeypatch):
+    from core import ha_manager
+
+    monkeypatch.setattr(ha_manager, "KEEPALIVED_CONF", str(tmp_path / "keepalived.conf"))
+    monkeypatch.setattr(ha_manager, "CHECK_SCRIPT", str(tmp_path / "check.sh"))
+    monkeypatch.setattr(ha_manager, "NOTIFY_SCRIPT", str(tmp_path / "notify.sh"))
+    monkeypatch.setattr(
+        ha_manager.database,
+        "get_ha_config",
+        lambda: {
+            "enabled": 1,
+            "role": "MASTER",
+            "interface": "eth1",
+            "virtual_ip": "10.16.0.254",
+            "wan_virtual_ip": "192.168.1.254",
+            "wan_interface": "",
+            "auth_pass": "secret12",
+            "router_id": 51,
+            "priority": 100,
+            "preempt": 1,
+        },
+    )
+    ok, msg = ha_manager.write_keepalived_config()
+    assert ok is False
+    assert "WAN interface" in msg
+
+
 def test_failover_activates_vlan_and_vpn_on_master_only():
     with open("core/ha_manager.py", "r", encoding="utf-8") as handle:
         source = handle.read()
