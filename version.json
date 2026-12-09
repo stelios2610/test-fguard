@@ -1,18 +1,18 @@
 {
   "changelog": [
     "Complete HA package 1.0.90 (WAN VIP failover hold on BACKUP + Sync keepalived rewrite).",
-    "CDN/OTA: AegisGuard primary mirror. Standalone unchanged when HA off.",
+    "OTA checks GitHub raw AegisGuard first (avoids stuck cdn.jsdelivr.net).",
     "BACKUP keeps WAN VIP; HA sync shares LAN/WAN VIP and auth without changing role.",
     "SSL VPN over WAN VIP uses multihome only with HA WAN VIP.",
     "MASTER promote re-applies firewall + DNAT for mail and other forwards.",
     "WAN opens configured SSL/WireGuard listen ports; status warns if WAN VIP missing from keepalived.",
     "HA failover no longer strips the node LAN IP via netplan apply.",
     "HA policy clone includes VLAN/VPN; firewall.db role and license stay local.",
-    "OTA uses AegisGuard CDN as source of truth so stale raw mirrors cannot hide 1.0.90.",
+    "Standalone firewall unchanged when HA is off.",
     "HA SSH trust is MASTER-only; notify activates VLAN/VPN on failover."
   ],
   "date": "2026-12-09",
-  "sha256": "83e16c9c3298e19b5e8a60f16997ec90f8a5fa5dd3d82a817480764e30edbb53",
-  "url": "https://cdn.jsdelivr.net/gh/stelios2610/AegisGuard@main/fguard-1.0.90.zip",
+  "sha256": "ed2eee6c47144ae5aafbe50d9dbe6fd5655e49b64e241d8b0d5171d0e2fc265d",
+  "url": "https://fastly.jsdelivr.net/gh/stelios2610/AegisGuard@main/fguard-1.0.90.zip",
   "version": "1.0.90"
 }
