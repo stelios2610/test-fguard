@@ -165,6 +165,9 @@ vrrp_instance AEGIS_HA_WAN {{
     priority {priority}
     advert_int {advert}
     {preempt}
+    garp_master_delay 1
+    garp_master_repeat 5
+    garp_master_refresh 10
 {wan_unicast}
     authentication {{
         auth_type PASS
@@ -206,6 +209,11 @@ vrrp_instance AEGIS_HA {{
     priority {priority}
     advert_int {advert}
     {preempt}
+    # Hyper-V / Windows LAN hosts keep sticky ARP for the gateway VIP —
+    # without refresh they answer .254 but blackhole replies from .26.
+    garp_master_delay 1
+    garp_master_repeat 5
+    garp_master_refresh 10
 
     authentication {{
         auth_type PASS
@@ -395,6 +403,95 @@ def _addr_held(ip):
         return False
     ok, out, _ = run(["ip", "-4", "addr", "show"], timeout=5)
     return ok and (("inet %s/" % ip) in (out or "") or ("inet %s " % ip) in (out or ""))
+
+
+def _lan_iface(cfg=None):
+    cfg = cfg or database.get_ha_config() or {}
+    return (
+        (cfg.get("interface") or "").strip()
+        or (database.get_setting("lan_interface", "eth1") or "eth1")
+    ).strip() or "eth1"
+
+
+def _raw_garp(iface, ip):
+    """Send gratuitous ARP reply+request frames (works without arping package)."""
+    script = (
+        "import socket,struct\n"
+        "iface=%r; ip=%r\n"
+        "mac=open('/sys/class/net/%%s/address'%%iface).read().strip()\n"
+        "macb=bytes.fromhex(mac.replace(':',''))\n"
+        "eth=b'\\xff'*6+macb+b'\\x08\\x06'\n"
+        "spa=socket.inet_aton(ip)\n"
+        "reply=struct.pack('!HHBBH',1,0x0800,6,4,2)+macb+spa+macb+spa\n"
+        "req=struct.pack('!HHBBH',1,0x0800,6,4,1)+macb+spa+(b'\\x00'*6)+spa\n"
+        "s=socket.socket(socket.AF_PACKET,socket.SOCK_RAW); s.bind((iface,0))\n"
+        "for _ in range(8):\n"
+        "    s.send(eth+reply); s.send(eth+req)\n"
+        "s.close()\n"
+    ) % (iface, ip)
+    run(["python3", "-c", script], timeout=10)
+
+
+def announce_lan_vip():
+    """Gratuitous ARP for LAN VIP + proxy-ARP for peer node IP after failover.
+
+    Many LAN hosts still use the MASTER node IP (.1) as default gateway instead
+    of the floating VIP (.254). When that node is down they ARP for .1 forever
+    and VPN/S2S can reach the VIP but not servers like .26. Proxy-ARP the peer
+    IP while we hold the VIP so those hosts keep forwarding via us.
+    """
+    if not IS_LINUX:
+        return False, "not linux"
+    cfg = database.get_ha_config() or {}
+    lan_vip = (cfg.get("virtual_ip") or "").strip().split("/")[0]
+    if not lan_vip:
+        return False, "no lan vip"
+    if not _addr_held(lan_vip):
+        return False, "lan vip not held"
+    iface = _lan_iface(cfg)
+    peer = (cfg.get("peer_ip") or "").strip().split("/")[0]
+    run([
+        "bash", "-lc",
+        (
+            "command -v arping >/dev/null && "
+            "arping -c 5 -A -I {iface} {vip} || true; "
+            "command -v arping >/dev/null && "
+            "arping -c 3 -U -I {iface} {vip} || true"
+        ).format(iface=iface, vip=lan_vip),
+    ], timeout=20)
+    try:
+        _raw_garp(iface, lan_vip)
+    except Exception:
+        pass
+    if peer and peer != lan_vip and not _addr_held(peer):
+        run(["sysctl", "-w", "net.ipv4.conf.%s.proxy_arp=1" % iface], timeout=5)
+        run(["ip", "neigh", "replace", "proxy", peer, "dev", iface], timeout=5)
+        try:
+            _raw_garp(iface, peer)
+        except Exception:
+            pass
+        _ha_log(
+            "INFO",
+            "HA: proxy-ARP %s on %s (LAN hosts using node IP as gateway)" % (
+                peer, iface,
+            ),
+        )
+    _ha_log("INFO", "HA: announced LAN VIP %s on %s" % (lan_vip, iface))
+    return True, "announced"
+
+
+def clear_peer_proxy_arp():
+    """Drop peer-IP proxy-ARP installed during promote (safe on demote)."""
+    if not IS_LINUX:
+        return
+    try:
+        cfg = database.get_ha_config() or {}
+        peer = (cfg.get("peer_ip") or "").strip().split("/")[0]
+        iface = _lan_iface(cfg)
+        if peer:
+            run(["ip", "neigh", "del", "proxy", peer, "dev", iface], timeout=5)
+    except Exception:
+        pass
 
 
 def ensure_wan_vip_on_active():
@@ -591,6 +688,12 @@ def activate_failover_services():
     """Bring up VLANs and VPNs after this node becomes VRRP MASTER."""
     from core import bov_manager, network_manager, ssl_vpn
 
+    # 0) Refresh LAN VIP ARP immediately so .26 etc. learn the new master MAC.
+    try:
+        announce_lan_vip()
+    except Exception as exc:
+        _ha_log("WARN", "HA MASTER LAN VIP announce failed: %s" % exc)
+
     # 1) Hold WAN VIP without touching keepalived (reload would demote mid-promote).
     try:
         ok_w, msg_w = ensure_wan_vip_on_active()
@@ -660,6 +763,10 @@ def activate_failover_services():
             ensure_wan_vip_on_active()
         except Exception:
             pass
+        try:
+            announce_lan_vip()
+        except Exception:
+            pass
         _bring_tunnels()
         try:
             ok_sas, sas_out, _ = bov_manager._swanctl(["--list-sas"], timeout=8)
@@ -718,6 +825,10 @@ def activate_failover_services():
         pass
     # Final S2S nudge after datapath/NAT settled.
     _bring_tunnels()
+    try:
+        announce_lan_vip()
+    except Exception as exc:
+        _ha_log("WARN", "HA MASTER final LAN VIP announce failed: %s" % exc)
 
     try:
         tunnels = database.get_bov_tunnels()
@@ -784,6 +895,12 @@ def demote_failover_services(force=False):
             run([
                 "ip", "addr", "del", "%s/%s" % (wan_vip, wan_mask), "dev", wan_iface,
             ], timeout=10)
+    except Exception:
+        pass
+
+    # Stop answering ARP for the peer node IP once we are no longer active.
+    try:
+        clear_peer_proxy_arp()
     except Exception:
         pass
 

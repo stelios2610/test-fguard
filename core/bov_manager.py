@@ -160,22 +160,17 @@ def _vpn_cidr():
 
 
 def _lan_ip_for_tunnel(tunnel):
-    # With HA, always SNAT as the floating LAN VIP — never the node-local .1/.2.
+    # Prefer floating LAN VIP only while this node holds it (same as SSL SNAT).
+    # SNATing to a VIP owned by the peer blackholes SSL/S2S LAN replies.
     try:
-        ha = database.get_ha_config() or {}
-        vip = (ha.get("virtual_ip") or "").strip().split("/")[0]
-        if int(ha.get("enabled") or 0) == 1 and vip:
-            return vip
+        from core.ssl_vpn import _get_lan_ip
+        ip = (_get_lan_ip() or "").strip()
+        if ip:
+            return ip
     except Exception:
         pass
     gw = (tunnel.get("local_gateway") or "").strip().split("/")[0]
-    if gw:
-        return gw
-    try:
-        from core.ssl_vpn import _get_lan_ip
-        return _get_lan_ip()
-    except Exception:
-        return ""
+    return gw
 
 
 def _reinsert_nat(rule):

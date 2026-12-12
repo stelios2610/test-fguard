@@ -550,19 +550,37 @@ def ensure_ssl_vpn_datapath():
 
 
 def _get_lan_ip() -> str:
-    # Prefer the HA LAN VIP so SSL/IPsec SNAT stays valid after failover.
+    # Prefer HA LAN VIP only when THIS node currently holds it.
+    # Returning VIP while it is on the peer breaks SSL->LAN SNAT after failover.
     try:
         ha = database.get_ha_config() or {}
         vip = (ha.get("virtual_ip") or "").strip().split("/")[0]
         if int(ha.get("enabled") or 0) == 1 and vip:
-            return vip
+            ok, out, _ = run(["ip", "-4", "addr", "show"], timeout=5)
+            if ok and ("inet %s/" % vip) in (out or ""):
+                return vip
+    except Exception:
+        pass
+    # Live address on LAN NIC first
+    try:
+        lan_if = database.get_setting("lan_interface", "eth1") or "eth1"
+        ok, out, _ = run(["ip", "-4", "-o", "addr", "show", "dev", lan_if], timeout=5)
+        if ok and out:
+            import re as _re
+            m = _re.search(r"inet (\d+\.\d+\.\d+\.\d+)/", out or "")
+            if m:
+                return m.group(1)
     except Exception:
         pass
     try:
         conn = database.get_connection()
-        row = conn.execute("SELECT ip_address FROM vlans WHERE vlan_id=10 LIMIT 1").fetchone()
+        row = conn.execute(
+            "SELECT ip_address FROM interfaces WHERE role='LAN' AND enabled=1 LIMIT 1"
+        ).fetchone()
         if not row:
-            row = conn.execute("SELECT ip_address FROM interfaces WHERE role='LAN' LIMIT 1").fetchone()
+            row = conn.execute(
+                "SELECT ip_address FROM vlans WHERE vlan_id=10 LIMIT 1"
+            ).fetchone()
         conn.close()
         if row and row["ip_address"]:
             return row["ip_address"].split("/")[0]

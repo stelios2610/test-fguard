@@ -22,10 +22,12 @@ PENDING_DIR = os.path.join(UPDATES_DIR, "pending")
 # test-fguard CDN first — AegisGuard@main on cdn.jsdelivr.net stays stuck on 1.0.87
 # even after purge (MISS still returns old bytes). Keep AegisGuard raw/Fastly too.
 UPDATE_REPO_CANDIDATES = (
+    # GitHub raw first — jsDelivr @main often stays stuck on old commits even after purge.
+    "https://raw.githubusercontent.com/stelios2610/test-fguard/main",
+    "https://raw.githubusercontent.com/stelios2610/UPDATE-FGUARD/main",
+    "https://raw.githubusercontent.com/stelios2610/AegisGuard/main",
     "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main",
     "https://fastly.jsdelivr.net/gh/stelios2610/test-fguard@main",
-    "https://raw.githubusercontent.com/stelios2610/test-fguard/main",
-    "https://raw.githubusercontent.com/stelios2610/AegisGuard/main",
     "https://fastly.jsdelivr.net/gh/stelios2610/AegisGuard@main",
     "https://cdn.jsdelivr.net/gh/stelios2610/AegisGuard@main",
 )
