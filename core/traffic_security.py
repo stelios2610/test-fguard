@@ -146,6 +146,32 @@ def render_suricata_yaml(cidrs, interfaces, file_store=False, rule_files=None):
         "vars:\n  address-groups:\n"
         "    HOME_NET: \"%s\"\n"
         "    EXTERNAL_NET: \"!$HOME_NET\"\n"
+        # Emerging Threats / ET Open rules expect these aliases.
+        "    HTTP_SERVERS: \"$HOME_NET\"\n"
+        "    SMTP_SERVERS: \"$HOME_NET\"\n"
+        "    SQL_SERVERS: \"$HOME_NET\"\n"
+        "    DNS_SERVERS: \"$HOME_NET\"\n"
+        "    TELNET_SERVERS: \"$HOME_NET\"\n"
+        "    AIM_SERVERS: \"$EXTERNAL_NET\"\n"
+        "    DC_SERVERS: \"$HOME_NET\"\n"
+        "    DNP3_SERVER: \"$HOME_NET\"\n"
+        "    DNP3_CLIENT: \"$HOME_NET\"\n"
+        "    MODBUS_CLIENT: \"$HOME_NET\"\n"
+        "    MODBUS_SERVER: \"$HOME_NET\"\n"
+        "    ENIP_CLIENT: \"$HOME_NET\"\n"
+        "    ENIP_SERVER: \"$HOME_NET\"\n"
+        "  port-groups:\n"
+        "    HTTP_PORTS: \"80\"\n"
+        "    SHELLCODE_PORTS: \"!80\"\n"
+        "    ORACLE_PORTS: 1521\n"
+        "    SSH_PORTS: 22\n"
+        "    DNP3_PORTS: 20000\n"
+        "    MODBUS_PORTS: 502\n"
+        "    FILE_DATA_PORTS: \"[$HTTP_PORTS,110,143]\"\n"
+        "    FTP_PORTS: 21\n"
+        "    GENEVE_PORTS: 6081\n"
+        "    VXLAN_PORTS: 4789\n"
+        "    TEREDO_PORTS: 3544\n"
         "af-packet:\n%s\n"
         "nfq:\n  mode: accept\n  fail-open: yes\n"
         "classification-file: /etc/suricata/classification.config\n"
@@ -1048,18 +1074,31 @@ def apply_ips(enabled, cidrs, interfaces, wan_iface, lan_ifaces):
     if not os.path.isfile(APP_RULES):
         with open(APP_RULES, "w", encoding="utf-8") as handle:
             handle.write(render_app_rules([]))
+    # Never fight the stock distro unit — FGUARD owns NFQUEUE via fguard-suricata.
+    run(["systemctl", "disable", "--now", "suricata"], timeout=30)
     unit = (
-        "[Service]\nExecStart=/usr/bin/suricata -c %s -q %d --pidfile /run/fguard-suricata.pid\n"
-        "Restart=on-failure\n[Install]\nWantedBy=multi-user.target\n"
+        "[Unit]\nDescription=FGUARD Suricata\nAfter=network-online.target\n"
+        "Wants=network-online.target\n\n"
+        "[Service]\nType=simple\n"
+        "ExecStart=/usr/bin/suricata -c %s -q %d --pidfile /run/fguard-suricata.pid\n"
+        "Restart=on-failure\nRestartSec=3\n"
+        "[Install]\nWantedBy=multi-user.target\n"
         % (SURICATA_YAML, QUEUE_NUM)
     )
     os.makedirs("/etc/systemd/system", exist_ok=True)
     with open("/etc/systemd/system/fguard-suricata.service", "w", encoding="utf-8") as handle:
-        handle.write("[Unit]\nDescription=FGUARD Suricata\n\n" + unit)
+        handle.write(unit)
     run(["systemctl", "daemon-reload"])
-    ok, _, err = run(["systemctl", "restart", "fguard-suricata"], timeout=30)
+    run(["systemctl", "enable", "fguard-suricata"], timeout=20)
+    ok, _, err = run(["systemctl", "restart", "fguard-suricata"], timeout=45)
     if not ok:
         return False, err or "suricata did not start"
+    # Confirm the daemon actually stayed up (restart can race with rule load).
+    import time as _time
+    _time.sleep(2)
+    ok_a, out_a, _ = run(["systemctl", "is-active", "fguard-suricata"], timeout=10)
+    if not ok_a or (out_a or "").strip() != "active":
+        return False, err or "suricata failed after restart"
     from core.parity import custom_ifaces, custom_scope_enabled
     _drop_ips_chain()
     if custom_scope_enabled():

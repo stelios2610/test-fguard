@@ -167,6 +167,8 @@ def apply_geoblock():
     """Download country CIDRs, build ipset, install iptables rules."""
     if not IS_LINUX:
         return False, "Geoblock requires Linux"
+    if not _ensure_ipset_bin():
+        return False, "ipset package is missing and could not be installed"
 
     wan = _get_wan_iface()
     allowed = _get_allowed_countries()
@@ -381,8 +383,21 @@ def _ensure_input_jump():
     subprocess.run("iptables -I INPUT 1 -j %s" % CHAIN, shell=True)
 
 
+def _ensure_ipset_bin():
+    """Geoblock needs the ipset userspace tool; install quietly if missing."""
+    if not IS_LINUX:
+        return False
+    ok, _, _ = run(["which", "ipset"])
+    if ok:
+        return True
+    run(["apt-get", "install", "-y", "ipset"], timeout=180)
+    ok, _, _ = run(["which", "ipset"])
+    return bool(ok)
+
+
 def restore_geoblock():
     """Re-hook saved ipset after boot/restart without re-downloading CIDRs."""
+    _ensure_ipset_bin()
     if not IS_LINUX:
         return False, "Not Linux"
     if database.get_setting("geoblock_enabled", "0") != "1":
