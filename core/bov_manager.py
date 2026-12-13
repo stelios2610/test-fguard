@@ -247,6 +247,75 @@ def pin_ipsec_nat_rules():
         pol = ["-m", "policy", "--dir", "out", "--pol", "ipsec", "-j", "ACCEPT"]
         run(["iptables", "-t", "nat", "-D", "POSTROUTING"] + pol)
         run(["iptables", "-t", "nat", "-I", "POSTROUTING", "1"] + pol)
+    try:
+        fix_ipsec_table220_routes()
+    except Exception:
+        pass
+
+
+def fix_ipsec_table220_routes():
+    """Force table-220 routes for up IPsec peers to use the held LAN VIP/src.
+
+    After HA failover StrongSwan may install ``192.168.0.0/24 via <ISP>`` with
+    ``src`` set to a secondary LAN IP (e.g. eth2). SSL clients steered into
+    table 220 then blackhole or leave the tunnel. Only rewrites remote TS
+    prefixes of ESTABLISHED IKEv2/IKEv1 tunnels — nothing else.
+    """
+    if not IS_LINUX:
+        return
+    ok_sas, sas_out, _ = _swanctl(["--list-sas"], timeout=8)
+    sas_text = sas_out or ""
+    ok, table220, _ = run(["ip", "route", "show", "table", "220"])
+    if not ok:
+        return
+    current_lines = [ln.strip() for ln in (table220 or "").splitlines() if ln.strip()]
+    default_via = None
+    default_dev = None
+    ok_d, main_def, _ = run(["ip", "route", "show", "default"])
+    if ok_d and main_def:
+        parts = main_def.split()
+        if "via" in parts:
+            default_via = parts[parts.index("via") + 1]
+        if "dev" in parts:
+            default_dev = parts[parts.index("dev") + 1]
+
+    for t in database.get_bov_tunnels():
+        if not t.get("enabled", 1) or t.get("type") not in ("IKEv2", "IKEv1"):
+            continue
+        name = (t.get("name") or "").replace(" ", "_")
+        sa_up = ok_sas and any(
+            line.startswith(name + ":") and "ESTABLISHED" in line
+            for line in sas_text.splitlines()
+        )
+        if not sa_up:
+            continue
+        lan_ip = (_lan_ip_for_tunnel(t) or "").strip()
+        if not lan_ip:
+            continue
+        for remote_ts in _subnet_list(t.get("remote_subnets")):
+            line = next(
+                (row for row in current_lines
+                 if row == remote_ts or row.startswith(remote_ts + " ")),
+                None,
+            )
+            via = default_via
+            dev = default_dev or "eth0"
+            if line:
+                parts = line.split()
+                if "src" in parts:
+                    cur_src = parts[parts.index("src") + 1]
+                    if cur_src == lan_ip:
+                        continue
+                if "via" in parts:
+                    via = parts[parts.index("via") + 1]
+                if "dev" in parts:
+                    dev = parts[parts.index("dev") + 1]
+            run(["ip", "route", "del", remote_ts, "table", "220"])
+            cmd = ["ip", "route", "replace", remote_ts]
+            if via:
+                cmd += ["via", via]
+            cmd += ["dev", dev, "table", "220", "src", lan_ip, "proto", "static"]
+            run(cmd)
 
 
 def apply_ipsec_tunnels():
@@ -644,6 +713,10 @@ def prefer_ipsec_routes_over_wireguard():
             keep = [n for n in nets if n not in ipsec_nets]
             if keep != nets and keep:
                 run(["wg", "set", "wg0", "peer", peer, "allowed-ips", ",".join(keep)])
+    try:
+        fix_ipsec_table220_routes()
+    except Exception:
+        pass
 
 
 def restore_tunnels_on_boot():
