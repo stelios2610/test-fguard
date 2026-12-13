@@ -145,7 +145,11 @@ def _setup_policy_rules(links):
 
 
 def _apply_main_routes(links):
-    """Set main table default route: ECMP for load-balance, single for failover."""
+    """Set main table default route: ECMP for load-balance, single for failover.
+
+    Never delete-then-add blindly: a momentary empty default table blackholes
+    IPsec ESP / SSL reply paths and shows up as rhythmic ping loss.
+    """
     enabled_up = [l for l in links if l["enabled"] and _link_state.get(l["id"], {}).get("up", True)]
     if not enabled_up:
         enabled_up = [l for l in links if l["enabled"]]
@@ -153,21 +157,49 @@ def _apply_main_routes(links):
         return
 
     mode = enabled_up[0]["mode"]
+    desired = None
+    if mode == "loadbalance" and len(enabled_up) > 1:
+        desired = ("ecmp", tuple(
+            (link["gateway"], link["interface"], max(1, int(link.get("weight") or 1)))
+            for link in enabled_up
+        ))
+    else:
+        best = sorted(enabled_up, key=lambda l: l["priority"])[0]
+        desired = ("single", best["gateway"], best["interface"])
+
+    ok, cur, _ = run(["ip", "route", "show", "default"], timeout=5)
+    cur_s = " ".join((cur or "").split())
+    if desired[0] == "single":
+        want = "default via %s dev %s" % (desired[1], desired[2])
+        if want in cur_s and "nexthop" not in cur_s:
+            _purge_stolen_lan_host_routes()
+            return
     _flush_default_routes()
 
-    if mode == "loadbalance" and len(enabled_up) > 1:
-        # ECMP: all links in one route with weights
+    if desired[0] == "ecmp":
         args = ["ip", "route", "add", "default"]
-        for link in enabled_up:
-            args += ["nexthop", "via", link["gateway"],
-                     "dev", link["interface"],
-                     "weight", str(max(1, link["weight"]))]
+        for gw, iface, weight in desired[1]:
+            args += ["nexthop", "via", gw, "dev", iface, "weight", str(weight)]
         run(args)
     else:
-        # Failover: use highest priority (lowest number) link
-        best = sorted(enabled_up, key=lambda l: l["priority"])[0]
         run(["ip", "route", "add", "default",
-             "via", best["gateway"], "dev", best["interface"]])
+             "via", desired[1], "dev", desired[2]])
+    _purge_stolen_lan_host_routes()
+
+
+def _purge_stolen_lan_host_routes():
+    """DHCP on secondary WANs must not steal 10.16.x via eth3/etc."""
+    try:
+        ok, out, _ = run(["ip", "-4", "route", "show"], timeout=5)
+        for line in (out or "").splitlines():
+            if not line.startswith("10.16."):
+                continue
+            if "via" in line or ("dev eth" in line and "dev eth1" not in line):
+                run(["ip", "route", "del"] + line.split())
+        run(["ip", "route", "replace", "10.16.0.26", "dev", "eth1",
+             "proto", "static", "scope", "link"])
+    except Exception:
+        pass
 
 
 def _flush_default_routes():

@@ -121,8 +121,14 @@ else
     systemctl daemon-reload
     systemctl enable fguard.service 2>/dev/null || true
 fi
-# Exactly one uvicorn listener.
-pkill -f 'uvicorn web.api:app' 2>/dev/null || true
+# Exactly one uvicorn listener. Do NOT use `pkill -f 'uvicorn ...'` — that
+# pattern can match the updater/post-update shell itself and abort before start.
+VENV_PY="${BASE_DIR}/venv/bin/python"
+for pid in $(pgrep -f "${VENV_PY} -m uvicorn" 2>/dev/null || true); do
+    case "$(tr '\0' ' ' < /proc/$pid/cmdline 2>/dev/null || true)" in
+        *"${VENV_PY}"*"uvicorn"*) kill -9 "$pid" 2>/dev/null || true ;;
+    esac
+done
 sleep 1
 systemctl start "$PRIMARY.service" 2>/dev/null || systemctl start fguard.service 2>/dev/null || systemctl start aegisguard.service 2>/dev/null || true
 

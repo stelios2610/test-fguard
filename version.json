@@ -1,7 +1,7 @@
 {
   "changelog": [
     "Fix dual systemd units (fguard+aegisguard) that started two web processes and caused 502/Internal Server Error.",
-    "OTA/install: single service unit with Alias \u2014 never two ExecStart on :8888.",
+    "OTA/install: single service unit with Alias — never two ExecStart on :8888.",
     "HA demote kills stuck promote so SQLite is not locked/corrupted after failover.",
     "SQLite busy_timeout + WAL for safer concurrent web/HA access.",
     "SSL VPN auth: open DB as nobody with mode=ro&immutable=1 (fixes AUTH fail on WAL).",
@@ -11,14 +11,22 @@
     "SSL/IPsec SNAT: use LAN VIP only while this node holds it (fixes SSL->LAN after failover).",
     "HA promote: GARP for LAN VIP + proxy-ARP for peer node IP so LAN hosts using .1 gateway still reach servers.",
     "HA failback: absorb newer peer ha-policy.json (stamp-only, no --delete) so failover edits survive.",
-    "Zones: OPTIONAL acts like DMZ \u2014 own subnet only, blocked from other internals and firewall web/SSH (DHCP/DNS only).",
+    "Zones: OPTIONAL acts like DMZ — own subnet only, blocked from other internals and firewall web/SSH (DHCP/DNS only).",
     "HA/IPsec: after failover rewrite table-220 routes to use held LAN VIP as src (fixes S2S up but no traffic).",
+    "Web startup: HA activate/S2S restore runs in background so nginx does not 502 while swanctl blocks.",
+    "post-update: stop leftover uvicorn by venv cmdline, not pkill -f that can kill the updater shell.",
+    "HA promote: start SSL immediately (before S2S retries), pin peer LAN routes (main+table 220) with LAN src, enable S2S keeper only on MASTER.",
+    "HA demote: stop S2S keeper, terminate peer IKE SA, steer peer LAN via HA peer (no dual Keratsini tunnel).",
+    "HA notify: ignore AEGIS_HA_WAN so activate/demote does not double-fire.",
+    "SSL VPN: SNAT to node LAN IP (not VIP) + calmer keepalive/status interval (Hyper-V ARP loss).",
+    "IPsec: DPD action clear + longer timeout; soft reconnect if SA already ESTABLISHED.",
+    "MultiWAN: replace default route only when changed; purge stolen 10.16 host-routes via ISP NIC.",
     "IPS: Suricata yaml address/port vars + durable fguard-suricata unit (fixes Keratsini IPS after reboot).",
     "Geoblock: auto-install ipset if missing so GeoIP survives failover/reboot.",
     "Updater: prefer GitHub raw mirrors before sticky jsDelivr @main edges."
   ],
   "date": "2026-12-13",
-  "sha256": "8501fab12753a5f4cf0f22d78fbb5cdb18e8fbc70b97237cbc84d7cce3e8e38a",
+  "sha256": "f7636c7ba5ce59a24e7db00de1abbba008da69829295ad428b56de34c2ddee25",
   "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.99.zip",
   "version": "1.0.99"
 }

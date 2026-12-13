@@ -165,9 +165,10 @@ vrrp_instance AEGIS_HA_WAN {{
     priority {priority}
     advert_int {advert}
     {preempt}
+    # Soft GARP: 1 pkt / 5s — 10s×5 storm caused rhythmic drops that kicked SSL/S2S
     garp_master_delay 1
-    garp_master_repeat 5
-    garp_master_refresh 10
+    garp_master_repeat 1
+    garp_master_refresh 5
 {wan_unicast}
     authentication {{
         auth_type PASS
@@ -209,11 +210,11 @@ vrrp_instance AEGIS_HA {{
     priority {priority}
     advert_int {advert}
     {preempt}
-    # Hyper-V / Windows LAN hosts keep sticky ARP for the gateway VIP —
-    # without refresh they answer .254 but blackhole replies from .26.
+    # Hyper-V sticky ARP needs refresh, but 10s×repeat5 caused ~1/5 timeouts
+    # that dropped SSL/S2S sessions. One GARP every 5s is enough.
     garp_master_delay 1
-    garp_master_repeat 5
-    garp_master_refresh 10
+    garp_master_repeat 1
+    garp_master_refresh 5
 
     authentication {{
         auth_type PASS
@@ -301,6 +302,11 @@ start_firewall() {
 }
 
 logger -t fguard-ha "VRRP transition: $NAME -> $STATE"
+
+# Only LAN VRRP instance drives VPN promote/demote (WAN would double-fire).
+if [ "$NAME" = "AEGIS_HA_WAN" ]; then
+    exit 0
+fi
 
 PY=python3
 [ -x "$ROOT/venv/bin/python" ] && PY="$ROOT/venv/bin/python"
@@ -684,6 +690,96 @@ def ensure_notify_script():
         return False
 
 
+def _pin_s2s_peer_routes_on_master():
+    """Policy-based IPsec needs peer LAN routes with LAN src (main + table 220).
+
+    Without this, unmarked traffic uses WAN src and bypasses xfrm; SSL clients
+    steered into empty table 220 blackhole. via default-GW is normal — xfrm encrypts.
+    """
+    from core import bov_manager
+
+    ok_d, main_def, _ = run(["ip", "route", "show", "default"], timeout=5)
+    if not ok_d or not (main_def or "").strip():
+        return
+    parts = main_def.split()
+    via = parts[parts.index("via") + 1] if "via" in parts else None
+    dev = parts[parts.index("dev") + 1] if "dev" in parts else None
+    if not via or not dev:
+        return
+
+    # Prefer stable node LAN IP as src (matches local TS 10.16.0.0/24).
+    src = None
+    try:
+        cfg = database.get_ha_config() or {}
+        lan_vip = (cfg.get("virtual_ip") or "").strip().split("/")[0]
+        ok, out, _ = run(["ip", "-4", "-o", "addr", "show"], timeout=5)
+        for line in (out or "").splitlines():
+            # "eth1    inet 10.16.0.1/24 ..."
+            if " inet " not in line:
+                continue
+            ip = line.split(" inet ")[1].split("/")[0].strip()
+            if lan_vip and ip == lan_vip:
+                continue
+            if ip.startswith("10.16.0."):
+                src = ip
+                break
+    except Exception:
+        src = None
+    if not src:
+        src = "10.16.0.1"
+
+    remotes = []
+    try:
+        for t in database.get_bov_tunnels():
+            if not t.get("enabled", 1) or t.get("type") not in ("IKEv2", "IKEv1"):
+                continue
+            remotes.extend(bov_manager._subnet_list(t.get("remote_subnets")))
+    except Exception:
+        remotes = ["192.168.0.0/24"]
+    if not remotes:
+        remotes = ["192.168.0.0/24"]
+
+    for peer in remotes:
+        cmd = ["ip", "route", "replace", peer, "via", via, "dev", dev, "src", src, "proto", "static"]
+        run(cmd, timeout=5)
+        run(cmd + ["table", "220"], timeout=5)
+
+
+def _stop_s2s_keeper():
+    """BACKUP must not re-initiate IPsec after demote."""
+    for unit in ("fguard-s2s-keeper.timer", "fguard-s2s-keeper.service",
+                 "s2s-keeper.timer", "s2s-keeper.service"):
+        try:
+            run(["systemctl", "stop", unit], timeout=8)
+        except Exception:
+            pass
+
+
+def _peer_lan_via_ha_peer():
+    """On BACKUP, steer peer LAN via the HA peer (active MASTER) for local mgmt."""
+    try:
+        cfg = database.get_ha_config() or {}
+        peer = (cfg.get("sync_peer") or cfg.get("peer_ip") or "").strip().split("/")[0]
+        if not peer:
+            return
+        # Detect LAN iface with 10.16.
+        ok, out, _ = run(["ip", "-4", "-o", "addr", "show"], timeout=5)
+        lan_dev = None
+        for line in (out or "").splitlines():
+            if "10.16.0." in line and " inet " in line:
+                lan_dev = line.split()[0]
+                break
+        if not lan_dev:
+            lan_dev = "eth1"
+        for peer_net in ("192.168.0.0/24",):
+            run([
+                "ip", "route", "replace", peer_net, "via", peer, "dev", lan_dev, "proto", "static",
+            ], timeout=5)
+            run(["ip", "route", "del", peer_net, "table", "220"], timeout=5)
+    except Exception:
+        pass
+
+
 def activate_failover_services():
     """Bring up VLANs and VPNs after this node becomes VRRP MASTER."""
     from core import bov_manager, network_manager, ssl_vpn
@@ -721,7 +817,7 @@ def activate_failover_services():
     except Exception as exc:
         _ha_log("WARN", "HA MASTER VLAN apply failed: %s" % exc)
 
-    # 3) Site-to-site before SSL datapath pins IPsec policy routing.
+    # 3) Site-to-site configs, then SSL immediately (do not wait on S2S retries).
     try:
         bov_manager.apply_ipsec_tunnels()
     except Exception as exc:
@@ -761,13 +857,61 @@ def activate_failover_services():
                     "HA MASTER tunnel %s failed: %s" % (tunnel.get("name"), exc),
                 )
 
+    def _start_ssl():
+        try:
+            from core.ssl_vpn import is_pki_initialized
+            cfg = database.get_ssl_vpn_config() or {}
+            has_pki = bool(cfg.get("ca_cert") or cfg.get("server_cert")) or is_pki_initialized()
+            # Backup demote sets status=Stopped; enabled=1 (or existing PKI) must still start SSL.
+            wants = (
+                int(cfg.get("enabled") or 0) == 1
+                or (cfg.get("status") or "") == "Running"
+                or has_pki
+            )
+            if wants and has_pki:
+                _materialize_ssl_vpn_pki(cfg)
+                ssl_vpn.write_auth_script()
+                ok, msg = ssl_vpn.refresh_for_wan_vip()
+                if not ok:
+                    ok, msg = ssl_vpn.start_server()
+                if not ssl_vpn.is_server_running():
+                    ok, msg = ssl_vpn.start_server()
+                if not ok or not ssl_vpn.is_server_running():
+                    _ha_log("WARN", "HA MASTER SSL VPN start failed: %s" % msg)
+                    return False
+                return True
+        except Exception as exc:
+            _ha_log("WARN", "HA MASTER SSL VPN start failed: %s" % exc)
+        return False
+
     _bring_tunnels()
-    # Peer may still hold a stale SA to the dead MASTER — wait for DPD, retry hard.
-    # Stop immediately if VRRP already demoted us so we don't lock SQLite for minutes.
-    for delay in (3, 5, 8, 12, 15, 20, 25):
+    try:
+        _pin_s2s_peer_routes_on_master()
+    except Exception as exc:
+        _ha_log("WARN", "HA MASTER S2S route pin failed: %s" % exc)
+
+    # 4) SSL first — users must not wait on S2S DPD retries (was up to ~88s).
+    _start_ssl()
+    try:
+        bov_manager.pin_ipsec_nat_rules()
+    except Exception:
+        pass
+    try:
+        ssl_vpn.ensure_ssl_vpn_datapath()
+    except Exception as exc:
+        _ha_log("WARN", "HA MASTER SSL datapath failed: %s" % exc)
+
+    # S2S retries after SSL is already up. Keep short so notify cannot stall.
+    for delay in (2, 3, 5, 8):
         if not _still_master():
             _ha_log("INFO", "HA: abort promote retries — LAN VIP no longer held")
             return
+        try:
+            ok_sas, sas_out, _ = bov_manager._swanctl(["--list-sas"], timeout=8)
+            if ok_sas and "ESTABLISHED" in (sas_out or ""):
+                break
+        except Exception:
+            pass
         time.sleep(delay)
         if not _still_master():
             _ha_log("INFO", "HA: abort promote retries — LAN VIP no longer held")
@@ -782,41 +926,9 @@ def activate_failover_services():
             pass
         _bring_tunnels()
         try:
-            ok_sas, sas_out, _ = bov_manager._swanctl(["--list-sas"], timeout=8)
-            if ok_sas and "ESTABLISHED" in (sas_out or ""):
-                break
+            _pin_s2s_peer_routes_on_master()
         except Exception:
             pass
-
-    # 4) SSL after WAN VIP is pinned so clients hit the floating address.
-    try:
-        from core.ssl_vpn import is_pki_initialized
-        cfg = database.get_ssl_vpn_config() or {}
-        has_pki = bool(cfg.get("ca_cert") or cfg.get("server_cert")) or is_pki_initialized()
-        # Backup demote sets status=Stopped; enabled=1 (or existing PKI) must still start SSL.
-        wants = (
-            int(cfg.get("enabled") or 0) == 1
-            or (cfg.get("status") or "") == "Running"
-            or has_pki
-        )
-        if wants and has_pki:
-            _materialize_ssl_vpn_pki(cfg)
-            ssl_vpn.write_auth_script()
-            ok, msg = ssl_vpn.refresh_for_wan_vip()
-            if not ok:
-                ok, msg = ssl_vpn.start_server()
-            # refresh/restart can report ok while the unit stays inactive — verify.
-            if not ssl_vpn.is_server_running():
-                ok, msg = ssl_vpn.start_server()
-            if not ok or not ssl_vpn.is_server_running():
-                _ha_log("WARN", "HA MASTER SSL VPN start failed: %s" % msg)
-    except Exception as exc:
-        _ha_log("WARN", "HA MASTER SSL VPN start failed: %s" % exc)
-
-    try:
-        bov_manager.pin_ipsec_nat_rules()
-    except Exception:
-        pass
 
     # 5) Firewall/NAT last, then always re-pin SSL/IPsec datapath.
     try:
@@ -828,6 +940,8 @@ def activate_failover_services():
         network_manager.ensure_nat_rules()
     except Exception as exc:
         _ha_log("WARN", "HA MASTER NAT ensure failed: %s" % exc)
+    if not ssl_vpn.is_server_running():
+        _start_ssl()
     try:
         ssl_vpn.ensure_ssl_vpn_datapath()
     except Exception as exc:
@@ -836,7 +950,15 @@ def activate_failover_services():
         bov_manager.pin_ipsec_nat_rules()
     except Exception:
         pass
-    # Final S2S nudge after datapath/NAT settled.
+    try:
+        _pin_s2s_peer_routes_on_master()
+    except Exception:
+        pass
+    # MASTER-only S2S keeper (BACKUP must not re-initiate peer SA).
+    try:
+        run(["systemctl", "enable", "--now", "fguard-s2s-keeper.timer"], timeout=10)
+    except Exception:
+        pass
     _bring_tunnels()
     try:
         announce_lan_vip()
@@ -935,6 +1057,9 @@ def demote_failover_services(force=False):
     except Exception:
         pass
 
+    # Stop keeper first so it cannot re-initiate S2S while we tear down.
+    _stop_s2s_keeper()
+
     try:
         ssl_vpn.stop_server()
     except Exception:
@@ -953,10 +1078,22 @@ def demote_failover_services(force=False):
         except Exception:
             pass
 
+    # Belt-and-suspenders: drop any leftover Keratsini SA by name.
+    try:
+        bov_manager._swanctl(["--terminate", "--ike", "Keratsini"], timeout=8)
+    except Exception:
+        pass
+
     try:
         network_manager.release_vlan_addresses()
     except Exception as exc:
         _ha_log("WARN", "HA BACKUP VLAN release failed: %s" % exc)
+
+    # BACKUP reaches Keratsini via active MASTER, not via its own WAN/IPsec.
+    try:
+        _peer_lan_via_ha_peer()
+    except Exception as exc:
+        _ha_log("WARN", "HA BACKUP peer-LAN route failed: %s" % exc)
 
     _ha_log("INFO", "HA: became BACKUP — VLAN/VPN demoted%s" % (" (forced STOP)" if force else ""))
 

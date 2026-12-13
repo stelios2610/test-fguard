@@ -89,7 +89,8 @@ def _write_swanctl_conf(tunnel):
     start_act  = "start" if tunnel.get("enabled", 1) else "none"
     encap      = "yes" if tunnel.get("nat_traversal", 1) else "no"
     dpd_delay  = tunnel.get("dpd_interval", 30)
-    dpd_action = "restart" if tunnel.get("dpd_enabled", 1) else "none"
+    # clear (not restart) on DPD — restart flapped S2S on Hyper-V ping blips
+    dpd_action = "clear" if tunnel.get("dpd_enabled", 1) else "none"
 
     # HA WAN VIP as local_addrs only for a *public* floating address.
     # Private WAN VIPs (e.g. 10.61.0.97 behind a modem NAT) break NAT-T:
@@ -118,7 +119,7 @@ def _write_swanctl_conf(tunnel):
         remote_addrs = {remote_gw}
 {local_addrs_line}        encap = {encap}
         dpd_delay = {dpd_delay}s
-        dpd_timeout = {max(int(dpd_delay) * 2, 45)}s
+        dpd_timeout = {max(int(dpd_delay) * 5, 120)}s
         local {{
             auth = psk
         }}
@@ -179,6 +180,43 @@ def _reinsert_nat(rule):
     run(["iptables", "-t", "nat", "-I", "POSTROUTING", "1"] + rule)
 
 
+def purge_stolen_lan_host_routes():
+    """Drop DHCP host-routes that steal LAN IPs via a non-LAN NIC (e.g. eth3).
+
+    ISP DHCP classless routes sometimes inject ``10.16.0.26 via <ISP>`` which
+    blackholes SSL VPN and LAN access to the office server until removed.
+    """
+    if not IS_LINUX:
+        return
+    try:
+        lan_if = (database.get_setting("lan_interface", "eth1") or "eth1").strip()
+    except Exception:
+        lan_if = "eth1"
+    ok, out, _ = run(["ip", "-4", "route", "show"], timeout=5)
+    if not ok:
+        return
+    for line in (out or "").splitlines():
+        parts = line.split()
+        if len(parts) < 5 or "via" not in parts or "dev" not in parts:
+            continue
+        dst = parts[0]
+        # only host routes /32 or bare IPs under common office LAN prefixes
+        if "/" in dst and not dst.endswith("/32"):
+            continue
+        host = dst.split("/")[0]
+        if not host.startswith("10.16."):
+            continue
+        try:
+            dev = parts[parts.index("dev") + 1]
+        except Exception:
+            continue
+        if dev == lan_if:
+            continue
+        run(["ip", "route", "del"] + parts)
+        # pin traffic back onto the LAN NIC
+        run(["ip", "route", "replace", host, "dev", lan_if, "proto", "static"])
+
+
 def pin_ipsec_nat_rules():
     """Keep IPsec LAN and SSL VPN traffic ahead of WAN MASQUERADE.
 
@@ -190,6 +228,10 @@ def pin_ipsec_nat_rules():
     """
     if not IS_LINUX:
         return
+    try:
+        purge_stolen_lan_host_routes()
+    except Exception:
+        pass
     tunnels = [
         t for t in database.get_bov_tunnels()
         if t.get("enabled", 1) and t.get("type") in ("IKEv2", "IKEv1")
@@ -381,6 +423,17 @@ def connect_ipsec_tunnel(tunnel):
     """
     import time as _time
     name = tunnel["name"].replace(" ", "_")
+    # Soft path: never tear down a healthy SA (that was flapping S2S every reconnect).
+    ok_sas, sas_out, _ = _swanctl(["--list-sas"], timeout=8)
+    if ok_sas and any(
+        line.startswith(name + ":") and "ESTABLISHED" in line
+        for line in (sas_out or "").splitlines()
+    ):
+        try:
+            pin_ipsec_nat_rules()
+        except Exception:
+            pass
+        return True, "already established"
     # Clear local half-open / stale SA so IKE_AUTH can complete after failover.
     _swanctl(["--terminate", "--ike", name], timeout=8)
     _swanctl(["--load-all"], timeout=15)

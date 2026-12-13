@@ -85,18 +85,11 @@ if _IS_LINUX:
     except Exception:
         pass
 
-# Keep HA notify current after OTA, then restore VPN only on the active node.
+# Keep HA notify script current after OTA. VPN activate/demote is deferred to
+# FastAPI startup (below) so uvicorn can bind :8888 before swanctl runs.
 if _IS_LINUX:
     try:
         ha_manager.ensure_notify_script()
-    except Exception:
-        pass
-    try:
-        if ha_manager.is_active_node():
-            ha_manager.activate_failover_services()
-            bov_manager.refresh_live_status()
-        else:
-            ha_manager.demote_failover_services()
     except Exception:
         pass
 
@@ -294,6 +287,30 @@ if _IS_LINUX:
 
 app = FastAPI(title="FGUARD", version="1.0.0", docs_url=None,
              openapi_url=None)  # disable openapi exposure
+
+
+@app.on_event("startup")
+def _ha_vpn_on_startup():
+    """Restore VPN after the API port is listening — never block module import.
+
+    swanctl --initiate can hang for minutes when the peer SA is stale; if that
+    runs at import time nginx proxies to a dead :8888 and returns 502.
+    """
+    if not _IS_LINUX:
+        return
+
+    def _ha_activate_bg():
+        try:
+            if ha_manager.is_active_node():
+                ha_manager.activate_failover_services()
+                bov_manager.refresh_live_status()
+            else:
+                ha_manager.demote_failover_services()
+        except Exception:
+            pass
+
+    _threading.Thread(target=_ha_activate_bg, daemon=True, name="ha-activate").start()
+
 
 # ── Security headers middleware ───────────────────────────────────────────────
 from starlette.middleware.base import BaseHTTPMiddleware

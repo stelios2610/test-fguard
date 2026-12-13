@@ -144,7 +144,7 @@ username-as-common-name
 verify-client-cert optional
 
 # Settings
-keepalive 10 120
+keepalive 20 180
 max-clients 100
 persist-key
 persist-tun
@@ -153,7 +153,7 @@ tun-mtu 1400
 mssfix 1360
 user nobody
 group nogroup
-status /var/log/fguard-ssl-vpn-status.log 5
+status /var/log/fguard-ssl-vpn-status.log 60
 status-version 2
 log-append /var/log/fguard-ssl-vpn.log
 verb 3
@@ -550,26 +550,25 @@ def ensure_ssl_vpn_datapath():
 
 
 def _get_lan_ip() -> str:
-    # Prefer HA LAN VIP only when THIS node currently holds it.
-    # Returning VIP while it is on the peer breaks SSL->LAN SNAT after failover.
+    # Prefer the primary LAN NIC address, NOT the HA VIP.
+    # SNATing SSL clients to the VIP (.254) causes rhythmic packet loss to LAN
+    # servers (ARP/Hyper-V). Node IP (.1) is in the same LAN TS for IPsec.
+    vip = ""
     try:
         ha = database.get_ha_config() or {}
         vip = (ha.get("virtual_ip") or "").strip().split("/")[0]
-        if int(ha.get("enabled") or 0) == 1 and vip:
-            ok, out, _ = run(["ip", "-4", "addr", "show"], timeout=5)
-            if ok and ("inet %s/" % vip) in (out or ""):
-                return vip
     except Exception:
         pass
-    # Live address on LAN NIC first
     try:
         lan_if = database.get_setting("lan_interface", "eth1") or "eth1"
         ok, out, _ = run(["ip", "-4", "-o", "addr", "show", "dev", lan_if], timeout=5)
         if ok and out:
             import re as _re
-            m = _re.search(r"inet (\d+\.\d+\.\d+\.\d+)/", out or "")
-            if m:
-                return m.group(1)
+            for m in _re.finditer(r"inet (\d+\.\d+\.\d+\.\d+)/", out or ""):
+                ip = m.group(1)
+                if vip and ip == vip:
+                    continue
+                return ip
     except Exception:
         pass
     try:
