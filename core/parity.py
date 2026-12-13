@@ -452,11 +452,34 @@ def export_policy(directory):
         vpn_users=database.get_vpn_users_for_ha(),
         ha_shared=ha_shared,
     )
+    stamp = datetime.now().isoformat(timespec="seconds")
+    document["exported_at"] = stamp
     path = os.path.join(directory, POLICY_NAME)
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(document, handle)
         handle.write("\n")
+    database.set_setting("ha_policy_exported_at", stamp)
     return path
+
+
+def policy_exported_at(document):
+    """ISO stamp from ha-policy.json; empty when the file predates failback absorb."""
+    if not isinstance(document, dict):
+        return ""
+    return str(document.get("exported_at") or "").strip()
+
+
+def apply_synced_policy(document):
+    """Write a sanitized policy into the local DB. Role / password / token stay local."""
+    from db import database
+    document = sanitize_policy(document)
+    if document["settings"].get("ha_full_policy") != "1" and not full_policy_enabled():
+        return False
+    database.replace_synced_policy(document)
+    stamp = policy_exported_at(document)
+    if stamp:
+        database.set_setting("ha_policy_exported_at", stamp)
+    return True
 
 
 def import_policy_on_backup():
@@ -476,8 +499,28 @@ def import_policy_on_backup():
     if not os.path.isfile(path):
         return False
     with open(path, "r", encoding="utf-8") as handle:
-        document = sanitize_policy(json.load(handle))
-    if document["settings"].get("ha_full_policy") != "1" and not full_policy_enabled():
+        document = json.load(handle)
+    return apply_synced_policy(document)
+
+
+def import_policy_for_failback(path):
+    """MASTER absorbing a newer ha-policy.json written while BACKUP held the VIP.
+
+    Only replaces policy tables / shared HA VIP fields. Never deletes peer files,
+    never touches local role / priority / peer / password / fleet token.
+    """
+    from db import database
+    config = database.get_ha_config()
+    if (config.get("role") or "") != "MASTER":
         return False
-    database.replace_synced_policy(document)
-    return True
+    if not path or not os.path.isfile(path):
+        return False
+    with open(path, "r", encoding="utf-8") as handle:
+        document = json.load(handle)
+    peer_stamp = policy_exported_at(document)
+    if not peer_stamp:
+        return False
+    local_stamp = (database.get_setting("ha_policy_exported_at", "") or "").strip()
+    if local_stamp and peer_stamp <= local_stamp:
+        return False
+    return apply_synced_policy(document)

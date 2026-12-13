@@ -607,8 +607,8 @@ def apply_ha():
                 network_manager.ensure_nat_rules()
             except Exception:
                 pass
+        start_sync()
         if (cfg.get("role") or "") == "MASTER":
-            start_sync()
             peer = (cfg.get("sync_peer") or cfg.get("peer_ip") or "").strip()
             auth_pass = (cfg.get("auth_pass") or "").strip()
             if peer:
@@ -687,6 +687,19 @@ def ensure_notify_script():
 def activate_failover_services():
     """Bring up VLANs and VPNs after this node becomes VRRP MASTER."""
     from core import bov_manager, network_manager, ssl_vpn
+
+    # Failback: if BACKUP held VIP and stamped a newer ha-policy.json, absorb it
+    # first (single-file pull, no --delete) so failover edits are not lost.
+    try:
+        cfg0 = database.get_ha_config() or {}
+        if (cfg0.get("role") or "") == "MASTER":
+            peer0 = (cfg0.get("sync_peer") or cfg0.get("peer_ip") or "").strip()
+            if peer0 and cfg0.get("sync_enabled"):
+                absorbed, abs_msg = _absorb_peer_policy_if_newer(peer0)
+                if absorbed:
+                    _ha_log("INFO", "HA failback absorb: %s" % abs_msg)
+    except Exception as exc:
+        _ha_log("WARN", "HA failback absorb failed: %s" % exc)
 
     # 0) Refresh LAN VIP ARP immediately so .26 etc. learn the new master MAC.
     try:
@@ -885,6 +898,17 @@ def demote_failover_services(force=False):
         except Exception:
             pass
 
+    # Snapshot policy before teardown so failback MASTER can absorb failover edits.
+    # Writes ha-policy.json only — never deletes anything on peer or local.
+    try:
+        from core.parity import export_policy, full_policy_enabled
+        if full_policy_enabled():
+            base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            export_policy(base)
+            _ha_log("INFO", "HA: exported policy on demote for failback absorb")
+    except Exception as exc:
+        _ha_log("WARN", "HA: demote policy export failed: %s" % exc)
+
     # Drop a WAN VIP we may have force-added on promote; VRRP also clears its own.
     try:
         cfg = database.get_ha_config() or {}
@@ -1051,10 +1075,10 @@ _sync_running = False
 
 
 def start_sync():
-    """Start background config sync thread (MASTER only, and only when HA is on)."""
+    """Start background sync. MASTER pushes; BACKUP stamps policy while holding VIP."""
     global _sync_thread, _sync_running
     cfg = database.get_ha_config()
-    if not cfg.get("enabled") or not cfg.get("sync_enabled") or cfg.get("role") != "MASTER":
+    if not cfg.get("enabled") or not cfg.get("sync_enabled"):
         return
     if not (cfg.get("sync_peer") or cfg.get("peer_ip")):
         return
@@ -1493,12 +1517,88 @@ def write_known_hosts(peer_ip, host_key, path=None):
     return line
 
 
+def _absorb_peer_policy_if_newer(peer_ip):
+    """Pull only ha-policy.json from peer; import when peer stamp is newer.
+
+    Never uses --delete. Never wipes trees. Skips files without exported_at.
+    """
+    if not IS_LINUX:
+        return False, "Sync requires Linux"
+    from core.parity import POLICY_NAME, full_policy_enabled, import_policy_for_failback
+    if not full_policy_enabled():
+        return False, "full policy off"
+    try:
+        ipaddress.ip_address((peer_ip or "").strip())
+    except ValueError:
+        return False, "HA peer must be an IP address"
+    cfg = database.get_ha_config() or {}
+    host_key = (cfg.get("peer_hostkey") or "").strip()
+    auth_pass = (cfg.get("auth_pass") or "").strip()
+    try:
+        host_key, _ = ensure_peer_ssh_access(peer_ip, auth_pass, host_key)
+        if host_key != (cfg.get("peer_hostkey") or "").strip():
+            database.save_ha_config(peer_hostkey=host_key)
+    except ValueError as exc:
+        return False, str(exc)
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    remote_path = "%s/%s" % (base.rstrip("/"), POLICY_NAME)
+    tmp = "/tmp/fguard-ha-policy-from-peer.json"
+    remote = "root@%s:%s" % (peer_ip.strip(), remote_path)
+    command = ["rsync", "-az", "-e", rsync_rsh(), remote, tmp]
+    ok, _, err = run(command, timeout=30)
+    if not ok:
+        return False, (err or "peer policy pull failed").strip()[:200]
+    if not import_policy_for_failback(tmp):
+        return False, "peer policy not newer or invalid"
+    try:
+        from core import rules_engine, network_manager
+        rules_engine.sync_all_rules()
+        network_manager.ensure_nat_rules()
+    except Exception as exc:
+        return True, "absorbed peer policy (reload warn: %s)" % exc
+    database.add_log("INFO", details="HA failback absorbed newer policy from %s" % peer_ip)
+    return True, "absorbed newer policy from %s" % peer_ip
+
+
+def _stamp_active_backup_policy(peer_ip):
+    """While BACKUP holds VIP, export ha-policy.json so failback can absorb it.
+
+    Optionally pushes only that one file to the peer (no --delete, no tree wipe).
+    """
+    if not IS_LINUX:
+        return False, "Sync requires Linux"
+    from core.parity import POLICY_NAME, export_policy, full_policy_enabled
+    if not full_policy_enabled():
+        return False, "full policy off"
+    if not is_active_node():
+        return False, "backup not active"
+    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = export_policy(base)
+    peer = (peer_ip or "").strip()
+    if not peer:
+        return True, "exported local policy stamp"
+    cfg = database.get_ha_config() or {}
+    host_key = (cfg.get("peer_hostkey") or "").strip()
+    auth_pass = (cfg.get("auth_pass") or "").strip()
+    try:
+        ensure_peer_ssh_access(peer, auth_pass, host_key)
+    except ValueError:
+        return True, "exported local policy stamp (peer unreachable)"
+    remote = "root@%s:%s/%s" % (peer, base.rstrip("/"), POLICY_NAME)
+    command = ["rsync", "-az", "-e", rsync_rsh(), path, remote]
+    ok, _, err = run(command, timeout=30)
+    if ok:
+        return True, "stamped and pushed ha-policy.json to %s" % peer
+    return True, "exported local policy stamp (%s)" % (err or "push skipped").strip()[:120]
+
+
 def _do_sync(peer_ip):
     """Rsync FGUARD config and database to the peer.
 
     Copies the directory this process is running from. Live boxes use
     /opt/aegisguard. --delete is not used, so a peer is never wiped.
     The peer SSH host key must already be saved. Sync refuses any other key.
+    On failback, absorbs a newer peer ha-policy.json before pushing.
     """
     if not IS_LINUX:
         return False, "Sync requires Linux"
@@ -1521,7 +1621,15 @@ def _do_sync(peer_ip):
     base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     from core.parity import export_policy, full_policy_enabled, rsync_excludes
     full_policy = full_policy_enabled()
+    absorb_note = ""
     if full_policy:
+        try:
+            absorbed, abs_msg = _absorb_peer_policy_if_newer(peer_ip)
+            if absorbed:
+                absorb_note = "; failback absorb: %s" % abs_msg
+                _ha_log("INFO", "HA sync failback absorb: %s" % abs_msg)
+        except Exception as exc:
+            _ha_log("WARN", "HA sync failback absorb skipped: %s" % exc)
         export_policy(base)
     if not base.endswith("/"):
         base += "/"
@@ -1537,6 +1645,7 @@ def _do_sync(peer_ip):
         message = "Synced policy to %s" % peer_ip
         if full_policy:
             message = "Synced full policy clone to %s" % peer_ip
+        message += absorb_note
         if not reload_ok and reload_err:
             message += " (peer reload: %s)" % reload_err.strip()[:120]
         _record_sync(True, message)
@@ -1585,9 +1694,13 @@ def _sync_loop():
         cfg = database.get_ha_config()
         interval = cfg.get("sync_interval", 30)
         peer = (cfg.get("sync_peer") or cfg.get("peer_ip") or "").strip()
+        role = (cfg.get("role") or "").strip()
         if peer and cfg.get("sync_enabled"):
             try:
-                _do_sync(peer)
+                if role == "MASTER":
+                    _do_sync(peer)
+                elif role == "BACKUP" and is_active_node():
+                    _stamp_active_backup_policy(peer)
             except Exception:
                 pass
         time.sleep(interval)

@@ -132,6 +132,52 @@ def test_synced_policy_round_trip(fresh_db):
     assert fresh_db.get_vpn_users_for_ha()[0]["password_hash"] == "hash-alice"
 
 
+def test_failback_import_only_when_peer_stamp_newer(fresh_db, tmp_path):
+    from core.parity import apply_synced_policy, export_policy, import_policy_for_failback
+
+    fresh_db.set_setting("ha_full_policy", "1")
+    fresh_db.save_ha_config(role="MASTER", enabled=1, sync_enabled=1)
+    fresh_db.add_rule("LocalOnly", "ALLOW", "IN", local_port="22")
+    export_policy(str(tmp_path))
+    local_stamp = fresh_db.get_setting("ha_policy_exported_at")
+    assert local_stamp
+
+    peer_doc = {
+        "rules": [{"id": 99, "name": "FromBackup", "action": "ALLOW", "direction": "IN",
+                   "protocol": "TCP", "local_port": "443", "enabled": 1}],
+        "nat_rules": [],
+        "aliases": [],
+        "settings": {"ha_full_policy": "1"},
+        "ha_shared": {},
+        "vlans": [],
+        "bov_tunnels": [],
+        "ssl_vpn": {},
+        "ssl_vpn_routes": [],
+        "vpn_users": [],
+        "exported_at": "2099-01-01T00:00:00",
+    }
+    peer_path = tmp_path / "peer-ha-policy.json"
+    peer_path.write_text(__import__("json").dumps(peer_doc), encoding="utf-8")
+
+    assert import_policy_for_failback(str(peer_path)) is True
+    names = {r["name"] for r in fresh_db.get_rules()}
+    assert "FromBackup" in names
+    assert fresh_db.get_setting("ha_policy_exported_at") == "2099-01-01T00:00:00"
+    assert fresh_db.get_ha_config()["role"] == "MASTER"
+
+    # Same or older stamp must not wipe / re-import.
+    peer_doc["exported_at"] = "2099-01-01T00:00:00"
+    peer_doc["rules"] = []
+    peer_path.write_text(__import__("json").dumps(peer_doc), encoding="utf-8")
+    assert import_policy_for_failback(str(peer_path)) is False
+    assert "FromBackup" in {r["name"] for r in fresh_db.get_rules()}
+
+    # Missing stamp → refuse (never absorb unstamped wipe risk).
+    del peer_doc["exported_at"]
+    peer_path.write_text(__import__("json").dumps(peer_doc), encoding="utf-8")
+    assert import_policy_for_failback(str(peer_path)) is False
+
+
 def test_ha_policy_includes_vlan_and_vpn_blocks():
     document = sanitize_policy(build_policy([], [], [], {"ha_full_policy": "1"}, vlans=[], bov_tunnels=[]))
     assert "vlans" in document and "bov_tunnels" in document
