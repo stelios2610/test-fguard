@@ -730,9 +730,9 @@
         <div class="form-group">
           <label class="form-label">Zone</label>
           <select class="form-control" id="vlan-zone">
-            <option value="LAN">LAN — full inter-VLAN access</option>
-            <option value="DMZ">DMZ — isolated, no LAN access</option>
-            <option value="OPTIONAL" selected>OPTIONAL — isolated, no LAN access</option>
+            <option value="LAN">LAN — full inter-VLAN access + firewall admin</option>
+            <option value="DMZ">DMZ — own subnet only; no firewall web/SSH</option>
+            <option value="OPTIONAL" selected>OPTIONAL — like DMZ; no firewall web/SSH</option>
             <option value="EXTERNAL">EXTERNAL</option>
           </select>
         </div>

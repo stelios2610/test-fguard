@@ -984,6 +984,81 @@ def _fw_ensure_insert(pos, table_args):
         run(["iptables", "-I", chain, str(pos)] + rest)
 
 
+def zone_isolation_forward_rules(lan_ifaces, isolated_ifaces):
+    """Build FORWARD verdicts for LAN vs DMZ/OPTIONAL.
+
+    LAN zone members talk to each other. DMZ/OPTIONAL stay on their own
+    interface/subnet only — blocked both ways from every other internal
+    iface (same behaviour as a classic DMZ). WAN/internet is not listed here.
+    """
+    lans = []
+    for name in lan_ifaces or []:
+        name = (name or "").strip()
+        if name and name not in lans:
+            lans.append(name)
+    isolated = []
+    for name in isolated_ifaces or []:
+        name = (name or "").strip()
+        if name and name not in isolated and name not in lans:
+            isolated.append(name)
+    rules = []
+    for i, a in enumerate(lans):
+        for b in lans[i + 1:]:
+            rules.append(("ACCEPT", a, b))
+            rules.append(("ACCEPT", b, a))
+    for iso in isolated:
+        for lan in lans:
+            rules.append(("DROP", lan, iso))
+            rules.append(("DROP", iso, lan))
+        for other in isolated:
+            if other == iso:
+                continue
+            rules.append(("DROP", iso, other))
+    return rules
+
+
+def _apply_zone_forward_isolation(lan_ifaces, isolated_ifaces):
+    """Install LAN↔LAN accepts and DMZ/OPTIONAL isolation drops."""
+    for action, src, dst in zone_isolation_forward_rules(lan_ifaces, isolated_ifaces):
+        if action == "ACCEPT":
+            _fw_ensure_insert(1, ["FORWARD", "-i", src, "-o", dst, "-j", "ACCEPT"])
+        else:
+            # Append so ESTABLISHED/RELATED and explicit accepts stay ahead.
+            _fw_ensure(["FORWARD", "-i", src, "-o", dst, "-j", "DROP"])
+
+
+def _fw_delete_quiet(table_args):
+    """Delete matching iptables rules until gone. Never raise."""
+    while True:
+        ok, _, _ = run(["iptables", "-D"] + table_args)
+        if not ok:
+            break
+
+
+def _apply_zone_input_policy(iface, zone):
+    """Who may talk TO the firewall on this iface.
+
+    LAN zone: full access (web UI, SSH, DNS, DHCP).
+    DMZ/OPTIONAL: DHCP+DNS only — no web UI, SSH, or other management.
+    """
+    iface = (iface or "").strip()
+    zone = (zone or "LAN").strip().upper()
+    if not iface:
+        return
+    if zone in ("DMZ", "OPTIONAL"):
+        # Drop any older blanket ACCEPT left from previous applies.
+        _fw_delete_quiet(["INPUT", "-i", iface, "-j", "ACCEPT"])
+        _fw_ensure_insert(3, ["INPUT", "-i", iface, "-p", "udp", "--dport", "67", "-j", "ACCEPT"])
+        _fw_ensure_insert(3, ["INPUT", "-i", iface, "-p", "udp", "--dport", "53", "-j", "ACCEPT"])
+        _fw_ensure_insert(3, ["INPUT", "-i", iface, "-p", "tcp", "--dport", "53", "-j", "ACCEPT"])
+        # Catch-all: this zone must not manage / reach the appliance.
+        _fw_ensure(["INPUT", "-i", iface, "-j", "DROP"])
+        return
+    # LAN / TRUSTED / default: appliance reachable from the zone.
+    _fw_delete_quiet(["INPUT", "-i", iface, "-j", "DROP"])
+    _fw_ensure_insert(3, ["INPUT", "-i", iface, "-j", "ACCEPT"])
+
+
 def apply_vlans(persist=True):
     """Create/update 802.1Q VLAN subinterfaces for all enabled VLANs in DB.
 
@@ -1004,7 +1079,7 @@ def apply_vlans(persist=True):
     # Classify interfaces by zone
     # Main LAN interface is always in the LAN zone
     lan_ifaces = [lan_if]
-    isolated_ifaces = []  # DMZ / OPTIONAL — LAN cannot reach these
+    isolated_ifaces = []  # DMZ / OPTIONAL — own subnet only, no other internals
 
     for v in vlans:
         if not v.get("enabled"):
@@ -1045,27 +1120,38 @@ def apply_vlans(persist=True):
                     errors.append(f"{iface} IP: {err}")
 
         # Internet for this VLAN comes from the Outgoing policy, not a hidden accept.
-
-        # Allow firewall itself to be reachable from VLAN (DNS, DHCP, web UI)
-        _fw_ensure_insert(3, ["INPUT", "-i", iface, "-j", "ACCEPT"])
+        _apply_zone_input_policy(iface, zone)
 
         if zone == "LAN":
-            lan_ifaces.append(iface)
+            if iface not in lan_ifaces:
+                lan_ifaces.append(iface)
         elif zone in ("DMZ", "OPTIONAL"):
-            isolated_ifaces.append(iface)
+            if iface not in isolated_ifaces:
+                isolated_ifaces.append(iface)
 
         applied.append(iface)
 
-    # Inter-LAN routing: all LAN zone interfaces can reach each other
-    for i, a in enumerate(lan_ifaces):
-        for b in lan_ifaces[i + 1:]:
-            _fw_ensure_insert(1, ["FORWARD", "-i", a, "-o", b, "-j", "ACCEPT"])
-            _fw_ensure_insert(1, ["FORWARD", "-i", b, "-o", a, "-j", "ACCEPT"])
+    # Physical NICs with DMZ/OPTIONAL role behave like VLAN zones of the same name.
+    try:
+        for row in database.get_interfaces() or []:
+            if int(row.get("enabled") if row.get("enabled") is not None else 1) != 1:
+                continue
+            name = (row.get("name") or "").strip()
+            role = (row.get("role") or row.get("type") or "").strip().upper()
+            if not name or name == wan_if:
+                continue
+            if role == "LAN":
+                if name not in lan_ifaces and name not in isolated_ifaces:
+                    lan_ifaces.append(name)
+                _apply_zone_input_policy(name, "LAN")
+            elif role in ("DMZ", "OPTIONAL"):
+                if name not in isolated_ifaces and name not in lan_ifaces:
+                    isolated_ifaces.append(name)
+                _apply_zone_input_policy(name, role)
+    except Exception:
+        pass
 
-    # Isolation: block LAN → DMZ/OPTIONAL (append so it runs after ESTABLISHED)
-    for lan in lan_ifaces:
-        for iso in isolated_ifaces:
-            _fw_ensure(["FORWARD", "-i", lan, "-o", iso, "-j", "DROP"])
+    _apply_zone_forward_isolation(lan_ifaces, isolated_ifaces)
 
     if persist:
         # Persist VLAN interfaces in netplan only from explicit UI Apply.

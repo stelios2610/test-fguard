@@ -11,12 +11,13 @@
     "SSL/IPsec SNAT: use LAN VIP only while this node holds it (fixes SSL->LAN after failover).",
     "HA promote: GARP for LAN VIP + proxy-ARP for peer node IP so LAN hosts using .1 gateway still reach servers.",
     "HA failback: absorb newer peer ha-policy.json (stamp-only, no --delete) so failover edits survive.",
+    "Zones: OPTIONAL acts like DMZ \u2014 own subnet only, blocked from other internals and firewall web/SSH (DHCP/DNS only).",
     "IPS: Suricata yaml address/port vars + durable fguard-suricata unit (fixes Keratsini IPS after reboot).",
     "Geoblock: auto-install ipset if missing so GeoIP survives failover/reboot.",
     "Updater: prefer GitHub raw mirrors before sticky jsDelivr @main edges."
   ],
   "date": "2026-12-13",
-  "sha256": "7a243168cbae5a8796359f46d4675e7cec87892bda34dc32a3407db4e1cb80ea",
+  "sha256": "c7072ee5485ab4cb88d3af1113f247f271bb31528595e55619b767750ee861db",
   "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.99.zip",
   "version": "1.0.99"
 }
