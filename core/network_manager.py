@@ -984,42 +984,80 @@ def _fw_ensure_insert(pos, table_args):
         run(["iptables", "-I", chain, str(pos)] + rest)
 
 
-def zone_isolation_forward_rules(lan_ifaces, isolated_ifaces):
-    """Build FORWARD verdicts for LAN vs DMZ/OPTIONAL.
+def zone_isolation_forward_rules(lan_ifaces, dmz_ifaces=None, optional_ifaces=None,
+                                 isolated_ifaces=None):
+    """Build FORWARD verdicts for LAN vs DMZ/OPTIONAL (WatchGuard-style).
 
-    LAN zone members talk to each other. DMZ/OPTIONAL stay on their own
-    interface/subnet only — blocked both ways from every other internal
-    iface (same behaviour as a classic DMZ). WAN/internet is not listed here.
+    LAN members talk to each other.
+    OPTIONAL: Trusted/LAN → Optional allowed by default; Optional → LAN denied.
+    DMZ: blocked both ways from other internals (stricter guest/server zone).
+    Isolated zones cannot talk to each other. WAN/internet is not listed here.
+
+    ``isolated_ifaces`` is accepted for backward-compatible callers/tests and is
+    treated as DMZ (full bidirectional isolation).
     """
     lans = []
     for name in lan_ifaces or []:
         name = (name or "").strip()
         if name and name not in lans:
             lans.append(name)
-    isolated = []
-    for name in isolated_ifaces or []:
+
+    dmz = []
+    for name in list(dmz_ifaces or []) + list(isolated_ifaces or []):
         name = (name or "").strip()
-        if name and name not in isolated and name not in lans:
-            isolated.append(name)
+        if name and name not in dmz and name not in lans:
+            dmz.append(name)
+
+    optional = []
+    for name in optional_ifaces or []:
+        name = (name or "").strip()
+        if name and name not in optional and name not in lans and name not in dmz:
+            optional.append(name)
+
     rules = []
     for i, a in enumerate(lans):
         for b in lans[i + 1:]:
             rules.append(("ACCEPT", a, b))
             rules.append(("ACCEPT", b, a))
-    for iso in isolated:
+
+    # WatchGuard Optional: Trusted may reach Optional; Optional may not initiate to Trusted.
+    for opt in optional:
+        for lan in lans:
+            rules.append(("ACCEPT", lan, opt))
+            rules.append(("DROP", opt, lan))
+
+    # Classic DMZ: no path to/from Trusted unless a later policy opens it.
+    for iso in dmz:
         for lan in lans:
             rules.append(("DROP", lan, iso))
             rules.append(("DROP", iso, lan))
-        for other in isolated:
-            if other == iso:
-                continue
-            rules.append(("DROP", iso, other))
+
+    # Isolated zones stay apart from each other (Optional↔DMZ, Optional↔Optional, DMZ↔DMZ).
+    sealed = optional + dmz
+    for i, a in enumerate(sealed):
+        for b in sealed[i + 1:]:
+            rules.append(("DROP", a, b))
+            rules.append(("DROP", b, a))
     return rules
 
 
-def _apply_zone_forward_isolation(lan_ifaces, isolated_ifaces):
-    """Install LAN↔LAN accepts and DMZ/OPTIONAL isolation drops."""
-    for action, src, dst in zone_isolation_forward_rules(lan_ifaces, isolated_ifaces):
+def _apply_zone_forward_isolation(lan_ifaces, dmz_ifaces=None, optional_ifaces=None,
+                                  isolated_ifaces=None):
+    """Install LAN↔LAN accepts and DMZ/OPTIONAL zone defaults."""
+    # Clear stale LAN↔Optional DROPs from older builds (both ways were dropped).
+    for lan in lan_ifaces or []:
+        for opt in optional_ifaces or []:
+            if not lan or not opt:
+                continue
+            _fw_delete_quiet(["FORWARD", "-i", lan, "-o", opt, "-j", "DROP"])
+            _fw_delete_quiet(["FORWARD", "-i", opt, "-o", lan, "-j", "DROP"])
+
+    for action, src, dst in zone_isolation_forward_rules(
+        lan_ifaces,
+        dmz_ifaces=dmz_ifaces,
+        optional_ifaces=optional_ifaces,
+        isolated_ifaces=isolated_ifaces,
+    ):
         if action == "ACCEPT":
             _fw_ensure_insert(1, ["FORWARD", "-i", src, "-o", dst, "-j", "ACCEPT"])
         else:
@@ -1079,7 +1117,8 @@ def apply_vlans(persist=True):
     # Classify interfaces by zone
     # Main LAN interface is always in the LAN zone
     lan_ifaces = [lan_if]
-    isolated_ifaces = []  # DMZ / OPTIONAL — own subnet only, no other internals
+    dmz_ifaces = []       # strict: blocked both ways vs Trusted
+    optional_ifaces = []  # WatchGuard-style: Trusted→Optional ok, reverse denied
 
     for v in vlans:
         if not v.get("enabled"):
@@ -1125,9 +1164,12 @@ def apply_vlans(persist=True):
         if zone == "LAN":
             if iface not in lan_ifaces:
                 lan_ifaces.append(iface)
-        elif zone in ("DMZ", "OPTIONAL"):
-            if iface not in isolated_ifaces:
-                isolated_ifaces.append(iface)
+        elif zone == "DMZ":
+            if iface not in dmz_ifaces:
+                dmz_ifaces.append(iface)
+        elif zone == "OPTIONAL":
+            if iface not in optional_ifaces:
+                optional_ifaces.append(iface)
 
         applied.append(iface)
 
@@ -1141,17 +1183,23 @@ def apply_vlans(persist=True):
             if not name or name == wan_if:
                 continue
             if role == "LAN":
-                if name not in lan_ifaces and name not in isolated_ifaces:
+                if name not in lan_ifaces and name not in dmz_ifaces and name not in optional_ifaces:
                     lan_ifaces.append(name)
                 _apply_zone_input_policy(name, "LAN")
-            elif role in ("DMZ", "OPTIONAL"):
-                if name not in isolated_ifaces and name not in lan_ifaces:
-                    isolated_ifaces.append(name)
+            elif role == "DMZ":
+                if name not in dmz_ifaces and name not in lan_ifaces and name not in optional_ifaces:
+                    dmz_ifaces.append(name)
+                _apply_zone_input_policy(name, role)
+            elif role == "OPTIONAL":
+                if name not in optional_ifaces and name not in lan_ifaces and name not in dmz_ifaces:
+                    optional_ifaces.append(name)
                 _apply_zone_input_policy(name, role)
     except Exception:
         pass
 
-    _apply_zone_forward_isolation(lan_ifaces, isolated_ifaces)
+    _apply_zone_forward_isolation(
+        lan_ifaces, dmz_ifaces=dmz_ifaces, optional_ifaces=optional_ifaces,
+    )
 
     if persist:
         # Persist VLAN interfaces in netplan only from explicit UI Apply.

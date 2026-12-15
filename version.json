@@ -11,7 +11,7 @@
     "SSL/IPsec SNAT: use LAN VIP only while this node holds it (fixes SSL->LAN after failover).",
     "HA promote: GARP for LAN VIP + proxy-ARP for peer node IP so LAN hosts using .1 gateway still reach servers.",
     "HA failback: absorb newer peer ha-policy.json (stamp-only, no --delete) so failover edits survive.",
-    "Zones: OPTIONAL acts like DMZ — own subnet only, blocked from other internals and firewall web/SSH (DHCP/DNS only).",
+    "Zones: OPTIONAL is WatchGuard-style — Trusted/LAN may reach Optional by default; Optional cannot initiate to Trusted; DMZ stays bidirectional locked; no firewall web/SSH from Optional/DMZ (DHCP/DNS only).",
     "HA/IPsec: after failover rewrite table-220 routes to use held LAN VIP as src (fixes S2S up but no traffic).",
     "Web startup: HA activate/S2S restore runs in background so nginx does not 502 while swanctl blocks.",
     "post-update: stop leftover uvicorn by venv cmdline, not pkill -f that can kill the updater shell.",
@@ -26,7 +26,7 @@
     "Updater: prefer GitHub raw mirrors before sticky jsDelivr @main edges."
   ],
   "date": "2026-12-13",
-  "sha256": "f7636c7ba5ce59a24e7db00de1abbba008da69829295ad428b56de34c2ddee25",
+  "sha256": "bc5eb0db6b155b22ab7cdab1dfa780334a144b3f7ada3e8e935297b44b3aab0c",
   "url": "https://cdn.jsdelivr.net/gh/stelios2610/test-fguard@main/fguard-1.0.99.zip",
   "version": "1.0.99"
 }
