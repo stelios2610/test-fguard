@@ -986,7 +986,7 @@ def _fw_ensure_insert(pos, table_args):
 
 def zone_isolation_forward_rules(lan_ifaces, dmz_ifaces=None, optional_ifaces=None,
                                  isolated_ifaces=None):
-    """Build FORWARD verdicts for LAN vs DMZ/OPTIONAL (WatchGuard-style).
+    """Build FORWARD verdicts for LAN vs DMZ/OPTIONAL.
 
     LAN members talk to each other.
     OPTIONAL: Trusted/LAN → Optional allowed by default; Optional → LAN denied.
@@ -1020,7 +1020,7 @@ def zone_isolation_forward_rules(lan_ifaces, dmz_ifaces=None, optional_ifaces=No
             rules.append(("ACCEPT", a, b))
             rules.append(("ACCEPT", b, a))
 
-    # WatchGuard Optional: Trusted may reach Optional; Optional may not initiate to Trusted.
+    # Optional: Trusted may reach Optional; Optional may not initiate to Trusted.
     for opt in optional:
         for lan in lans:
             rules.append(("ACCEPT", lan, opt))
@@ -1118,7 +1118,7 @@ def apply_vlans(persist=True):
     # Main LAN interface is always in the LAN zone
     lan_ifaces = [lan_if]
     dmz_ifaces = []       # strict: blocked both ways vs Trusted
-    optional_ifaces = []  # WatchGuard-style: Trusted→Optional ok, reverse denied
+    optional_ifaces = []  # Trusted→Optional ok by default; reverse denied
 
     for v in vlans:
         if not v.get("enabled"):
